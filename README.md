@@ -9,7 +9,21 @@ A Geode mod for Geometry Dash 2.2091 (Windows) that scans a level, works out the
 3. Wait while it learns. The screen moves very fast; the text in the corner shows how far it is.
 4. When it has a full run it checks it once, then plays it from 0% at normal speed.
 
-Press F6 again to stop. Finished runs are saved, so the next time it plays that level right away.
+Press F6 again to stop.
+
+## Saved runs
+
+Everything is saved by itself. What the pause menu shows depends on the level:
+
+| Level | Buttons |
+| --- | --- |
+| Never tried | **Auto Clear** |
+| Not beaten yet | **Keep Learning** (goes on from where it was), **Delete** |
+| Beaten | **Play Saved Run**, **Get Macro**, **Delete** |
+
+F6 does the same as the first button. If the level gets updated, the old saves are not used.
+
+**Get Macro** saves the run as a `.gdr2` file and opens its folder. GDR2 is a format other bots can read, but their timing can be slightly different, so a macro may not work in every one.
 
 ## How it works
 
@@ -45,5 +59,6 @@ g++ -std=c++23 -O2 -Isrc tests/solver_test.cpp src/Solver.cpp -o solver_test && 
 
 - `src/LevelMap.hpp`: what the scan found
 - `src/Solver.cpp`: decides which clicks to try
+- `src/Macro.hpp`: writes the `.gdr2` file
 - `src/Bot.cpp`: connects the solver to the game
 - `src/main.cpp`: hooks and safe mode

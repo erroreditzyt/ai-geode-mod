@@ -1,5 +1,8 @@
 #include "Bot.hpp"
+#include "Macro.hpp"
 
+#include <asp/fs.hpp>
+#include <cctype>
 #include <chrono>
 #include <sstream>
 
@@ -94,6 +97,48 @@ namespace {
         for (unsigned char c : text) hash = (hash ^ c) * 1099511628211ull;
         return hash;
     }
+
+    std::string runName(std::string const& key) { return "run-" + key + ".txt"; }
+    std::string progressName(std::string const& key) { return "progress-" + key + ".txt"; }
+
+    struct SavedRun {
+        std::vector<uint8_t> ticks;
+        int ticksPerStep = 1;
+    };
+
+    // "auto-clear 2", the ticks per step, then the length of each release/hold in turn.
+    std::string encode(std::vector<uint8_t> const& run, int ticksPerStep) {
+        std::string out = fmt::format("auto-clear 2 {}", ticksPerStep);
+        uint8_t current = 0;
+        int length = 0;
+        for (auto value : run) {
+            if (value != current) {
+                out += fmt::format(" {}", length);
+                current = value;
+                length = 0;
+            }
+            length++;
+        }
+        return out + fmt::format(" {}\n", length);
+    }
+
+    std::optional<SavedRun> readRun(std::string const& file) {
+        auto res = file::readString(Mod::get()->getSaveDir() / file);
+        if (!res) return std::nullopt;
+        std::istringstream in(res.unwrap());
+        std::string name;
+        int version = 0;
+        SavedRun run;
+        if (!(in >> name >> version) || name != "auto-clear" || version < 1 || version > 2) return std::nullopt;
+        if (version == 2 && (!(in >> run.ticksPerStep) || run.ticksPerStep < 1 || run.ticksPerStep > 16)) return std::nullopt;
+        uint8_t value = 0;
+        for (int length; in >> length; value ^= 1) {
+            if (length < 0 || run.ticks.size() + length > static_cast<size_t>(MAX_TICKS)) return std::nullopt;
+            run.ticks.insert(run.ticks.end(), length, value);
+        }
+        if (run.ticks.empty()) return std::nullopt;
+        return run;
+    }
 }
 
 Bot& Bot::get() {
@@ -156,14 +201,28 @@ void Bot::start(PlayLayer* layer) {
     m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
     m_failedReplays = m_idleSteps = 0;
 
-    std::string text = level->m_levelString;
-    // The level string can be empty, so mix in a few other things as well.
-    text += fmt::format("|{}|{}|{}", level->m_levelID.value(), layer->m_objects->count(), layer->m_levelLength);
-    m_file = fmt::format("run-{:016x}.txt", fingerprint(text));
-
+    this->levelKey(layer);
     m_solver.begin(this->scan(layer), 12345u);
-    if (this->loadRun()) this->beginPhase(layer, Phase::Check);
-    else this->beginPhase(layer, Phase::Search);
+    m_resuming = false;
+    m_progressTick = 0;
+    m_lastSave = 0.0;
+    m_ticksPerStep = 1;
+    if (auto run = readRun(runName(m_key))) {
+        // Already checked, so play it right away. If it dies anyway, the bot goes
+        // back to learning from that spot.
+        m_ticksPerStep = run->ticksPerStep;
+        m_solver.loadRun(std::move(run->ticks));
+        this->beginPhase(layer, Phase::Play);
+    } else if (auto progress = readRun(progressName(m_key))) {
+        // Replay what it knows from 0% to see how far that really gets.
+        m_ticksPerStep = progress->ticksPerStep;
+        m_solver.loadRun(std::move(progress->ticks));
+        m_progressTick = m_solver.bestTick();
+        m_resuming = true;
+        this->beginPhase(layer, Phase::Check);
+    } else {
+        this->beginPhase(layer, Phase::Search);
+    }
 }
 
 void Bot::beginPhase(PlayLayer* layer, Phase phase) {
@@ -181,6 +240,7 @@ void Bot::beginPhase(PlayLayer* layer, Phase phase) {
 
 void Bot::stop(PlayLayer* layer, char const* message, NotificationIcon icon) {
     if (!this->active()) return;
+    this->saveProgress();
     this->hold(layer, false);
     m_phase = Phase::Off;
     m_internal = true;
@@ -195,6 +255,7 @@ void Bot::stop(PlayLayer* layer, char const* message, NotificationIcon icon) {
 
 void Bot::onInterrupted() {
     if (m_internal || !this->active()) return;
+    this->saveProgress();
     m_phase = Phase::Off;
     m_holding = false;
     if (m_label) m_label->setVisible(false);
@@ -204,6 +265,7 @@ void Bot::onNewLevel() {
     m_phase = Phase::Off;
     m_toggle = m_holding = m_used = false;
     m_label = nullptr; // went away with the old level
+    m_key.clear();
 }
 
 void Bot::restoreStats(GJGameLevel* level) {
@@ -322,6 +384,7 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
     if (!this->controlling()) return false;
     if (layer->m_levelEndAnimationStarted || layer->m_hasCompletedLevel) m_won = true;
 
+    if (m_tick > before && m_tick < 240) m_ticksPerStep = std::clamp(m_tick - before, 1, 16);
     m_idleSteps = m_tick == before ? m_idleSteps + 1 : 0;
     if (m_idleSteps > 2000 || m_tick > MAX_TICKS) {
         this->stop(layer, "Auto Clear: this level does not seem to end", NotificationIcon::Error);
@@ -332,6 +395,7 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
         switch (m_phase) {
             case Phase::Search:
                 m_solver.onWin();
+                m_resuming = false;
                 this->beginPhase(layer, Phase::Check);
                 return true;
             case Phase::Check:
@@ -354,7 +418,8 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
             // that worked and go on from there.
             log::info("Replay died at tick {}", m_tick - 1);
             m_solver.onReplayDeath(m_tick - 1);
-            if (++m_failedReplays >= 3) m_exact = true;
+            if (!m_resuming && ++m_failedReplays >= 3) m_exact = true;
+            m_resuming = false;
             this->beginPhase(layer, Phase::Search);
         }
     }
@@ -379,6 +444,11 @@ void Bot::update(PlayLayer* layer, float dt, std::function<void(float)> const& s
     if (this->hidden()) {
         double const budget = static_cast<double>(Mod::get()->getSettingValue<int64_t>("search-power"));
         while (this->hidden() && this->stepOnce(layer, step) && spent() < budget) {}
+        // Every 20 seconds, in case the game closes.
+        if ((m_lastSave += dt) > 20.0) {
+            m_lastSave = 0.0;
+            this->saveProgress();
+        }
     } else {
         m_owedTime += dt * Mod::get()->getSettingValue<double>("playback-speed");
         m_owedTime = std::min(m_owedTime, 0.1); // after a lag spike, do not jump ahead
@@ -413,45 +483,84 @@ void Bot::updateLabel(PlayLayer* layer) {
                 m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_solver.bestTick(), m_summary
             );
             break;
-        case Phase::Check: text = fmt::format("Auto Clear: checking the full run {:.0f}%", layer->getCurrentPercent()); break;
+        case Phase::Check: text = fmt::format("Auto Clear: {} {:.0f}%", m_resuming ? "going back to where it was" : "checking the full run", layer->getCurrentPercent()); break;
         case Phase::Play: text = "Auto Clear: playing (progress is not saved)"; break;
         default: text = "Auto Clear: level cleared (progress is not saved)"; break;
     }
     m_label->setString(text.c_str());
 }
 
-// Saved as "auto-clear 1" and then the length of each release/hold in turn.
-void Bot::saveRun() {
-    std::string out = "auto-clear 1";
-    uint8_t current = 0;
-    int length = 0;
-    for (auto value : m_solver.best()) {
-        if (value != current) {
-            out += fmt::format(" {}", length);
-            current = value;
-            length = 0;
-        }
-        length++;
+// Different for every level and every version of it.
+std::string const& Bot::levelKey(PlayLayer* layer) {
+    if (m_key.empty()) {
+        auto level = layer->m_level;
+        std::string text = level->m_levelString;
+        // The level string can be empty, so mix in a few other things as well.
+        text += fmt::format("|{}|{}|{}", level->m_levelID.value(), layer->m_objects->count(), layer->m_levelLength);
+        m_key = fmt::format("{:016x}", fingerprint(text));
     }
-    out += fmt::format(" {}\n", length);
-    auto res = file::writeString(Mod::get()->getSaveDir() / m_file, out);
-    if (!res) log::error("Could not save the run");
+    return m_key;
 }
 
-bool Bot::loadRun() {
-    auto res = file::readString(Mod::get()->getSaveDir() / m_file);
-    if (!res) return false;
-    std::istringstream in(res.unwrap());
-    std::string name;
-    int version = 0;
-    if (!(in >> name >> version) || name != "auto-clear" || version != 1) return false;
-    std::vector<uint8_t> run;
-    uint8_t value = 0;
-    for (int length; in >> length; value ^= 1) {
-        if (length < 0 || run.size() + length > static_cast<size_t>(MAX_TICKS)) return false;
-        run.insert(run.end(), length, value);
+bool Bot::hasSavedRun(PlayLayer* layer) {
+    return asp::fs::exists(Mod::get()->getSaveDir() / runName(this->levelKey(layer)));
+}
+
+bool Bot::hasProgress(PlayLayer* layer) {
+    return asp::fs::exists(Mod::get()->getSaveDir() / progressName(this->levelKey(layer)));
+}
+
+bool Bot::deleteSaved(PlayLayer* layer) {
+    bool ok = true;
+    for (auto& name : { runName(this->levelKey(layer)), progressName(this->levelKey(layer)) }) {
+        auto path = Mod::get()->getSaveDir() / name;
+        if (asp::fs::exists(path) && !asp::fs::remove(path)) ok = false;
     }
-    if (run.empty()) return false;
-    m_solver.loadRun(std::move(run));
+    return ok;
+}
+
+bool Bot::write(std::string const& file) {
+    auto res = file::writeString(Mod::get()->getSaveDir() / file, encode(m_solver.best(), m_ticksPerStep));
+    if (!res) log::error("Could not save {}", file);
+    return static_cast<bool>(res);
+}
+
+void Bot::saveRun() {
+    if (!this->write(runName(m_key))) return;
+    // The finished run replaces the unfinished one.
+    auto progress = Mod::get()->getSaveDir() / progressName(m_key);
+    if (asp::fs::exists(progress)) (void)asp::fs::remove(progress);
+}
+
+void Bot::saveProgress() {
+    if (m_phase != Phase::Search || m_solver.bestTick() == m_progressTick || m_solver.best().empty()) return;
+    if (this->write(progressName(m_key))) m_progressTick = m_solver.bestTick();
+}
+
+bool Bot::exportMacro(PlayLayer* layer) {
+    auto saved = readRun(runName(this->levelKey(layer)));
+    if (!saved) return false;
+
+    auto level = layer->m_level;
+    MacroInfo info;
+    info.levelName = level->m_levelName;
+    info.levelId = static_cast<uint32_t>(level->m_levelID.value());
+    info.gameVersion = GEODE_COMP_GD_VERSION;
+    info.ticksPerSecond = 240.0 * saved->ticksPerStep;
+    info.twoPlayer = layer->m_levelSettings->m_twoPlayerMode;
+
+    // Keep only characters that every file system allows.
+    std::string name;
+    for (unsigned char c : info.levelName) {
+        if (std::isalnum(c) || c == ' ' || c == '-' || c == '_') name += static_cast<char>(c);
+    }
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    if (name.empty()) name = "level";
+    if (info.levelId) name += fmt::format(" {}", info.levelId);
+
+    auto folder = Mod::get()->getSaveDir() / "macros";
+    if (!file::createDirectoryAll(folder)) return false;
+    if (!file::writeString(folder / (name + ".gdr2"), MacroWriter::write(saved->ticks, info))) return false;
+    file::openFolder(folder);
     return true;
 }

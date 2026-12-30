@@ -40,10 +40,19 @@ public:
 
     void restoreStats(GJGameLevel* level);
 
+    // The finished run kept on disk for this level.
+    bool hasSavedRun(PlayLayer* layer);
+    // What it has learned so far on a level it has not beaten yet.
+    bool hasProgress(PlayLayer* layer);
+    // Deletes both of them.
+    bool deleteSaved(PlayLayer* layer);
+    // Writes the finished run as a .gdr2 macro and opens the folder it is in.
+    bool exportMacro(PlayLayer* layer);
+
 private:
     Phase m_phase = Phase::Off;
     bot::Solver m_solver;
-    std::string m_summary, m_file;
+    std::string m_summary, m_key;
 
     bool m_toggle = false, m_used = false, m_internal = false, m_sending = false;
     bool m_dead = false, m_won = false;
@@ -56,6 +65,10 @@ private:
     float m_lastX = 0.f, m_lastY = 0.f;
     bool m_hasLast = false;
     double m_owedTime = 0.0;
+    bool m_resuming = false;    // checking saved progress, so dying is expected
+    int m_progressTick = 0;     // how far the saved progress goes
+    double m_lastSave = 0.0;
+    int m_ticksPerStep = 1;
     cocos2d::CCLabelBMFont* m_label = nullptr; // owned by the UI layer
 
     int m_attempts = 0, m_jumps = 0, m_clicks = 0, m_normalPercent = 0, m_practicePercent = 0;
@@ -69,6 +82,8 @@ private:
     bool stepOnce(PlayLayer* layer, std::function<void(float)> const& step);
     void hold(GJBaseGameLayer* layer, bool down);
     void updateLabel(PlayLayer* layer);
+    std::string const& levelKey(PlayLayer* layer);
     void saveRun();
-    bool loadRun();
+    void saveProgress();
+    bool write(std::string const& file);
 };

@@ -129,22 +129,80 @@ class $modify(GameStatsManager) {
 };
 
 class $modify(BotPauseLayer, PauseLayer) {
+    struct Fields {
+        CCMenu* menu = nullptr;
+    };
+
     void onAutoClear(CCObject*) {
         Bot::get().requestToggle();
         this->onResume(nullptr);
     }
 
+    void onDeleteRun(CCObject*) {
+        Ref<BotPauseLayer> self = this;
+        createQuickPopup(
+            "Delete",
+            "Delete everything the bot saved for this level? It will have to <cr>learn it again</c>.",
+            "Cancel", "Delete",
+            [self](FLAlertLayer*, bool confirmed) {
+                auto layer = PlayLayer::get();
+                if (!confirmed || !layer) return;
+                bool const deleted = Bot::get().deleteSaved(layer);
+                Notification::create(
+                    deleted ? "Deleted" : "Could not delete it",
+                    deleted ? NotificationIcon::Success : NotificationIcon::Error
+                )->show();
+                self->showButtons();
+            }
+        );
+    }
+
+    void onGetMacro(CCObject*) {
+        auto layer = PlayLayer::get();
+        bool const saved = layer && Bot::get().exportMacro(layer);
+        Notification::create(
+            saved ? "Macro saved, opening its folder" : "Could not save the macro",
+            saved ? NotificationIcon::Success : NotificationIcon::Error
+        )->show();
+    }
+
+    void addButton(char const* text, char const* texture, float x, SEL_MenuHandler callback, std::string const& id) {
+        auto sprite = ButtonSprite::create(text, "goldFont.fnt", texture, .8f);
+        sprite->setScale(.6f);
+        auto button = CCMenuItemSpriteExtra::create(sprite, this, callback);
+        button->setPosition({ x, 0.f });
+        button->setID(id);
+        m_fields->menu->addChild(button);
+    }
+
+    void showButtons() {
+        m_fields->menu->removeAllChildren();
+        auto& bot = Bot::get();
+        auto layer = PlayLayer::get();
+        auto const start = menu_selector(BotPauseLayer::onAutoClear);
+        auto const remove = menu_selector(BotPauseLayer::onDeleteRun);
+        if (bot.active()) {
+            this->addButton("Stop Bot", "GJ_button_06.png", 0.f, start, "auto-clear-button"_spr);
+        } else if (layer && bot.hasSavedRun(layer)) {
+            this->addButton("Play Saved Run", "GJ_button_01.png", -75.f, start, "auto-clear-button"_spr);
+            this->addButton("Get Macro", "GJ_button_02.png", 20.f, menu_selector(BotPauseLayer::onGetMacro), "get-macro-button"_spr);
+            this->addButton("Delete", "GJ_button_06.png", 90.f, remove, "delete-run-button"_spr);
+        } else if (layer && bot.hasProgress(layer)) {
+            this->addButton("Keep Learning", "GJ_button_01.png", -35.f, start, "auto-clear-button"_spr);
+            this->addButton("Delete", "GJ_button_06.png", 50.f, remove, "delete-run-button"_spr);
+        } else {
+            this->addButton("Auto Clear", "GJ_button_01.png", 0.f, start, "auto-clear-button"_spr);
+        }
+    }
+
     $override
     void customSetup() {
         PauseLayer::customSetup();
-        auto sprite = ButtonSprite::create(Bot::get().active() ? "Stop Bot" : "Auto Clear", "goldFont.fnt", "GJ_button_01.png", .8f);
-        sprite->setScale(.6f);
-        auto button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(BotPauseLayer::onAutoClear));
-        button->setID("auto-clear-button"_spr);
         auto menu = CCMenu::create();
         menu->setID("auto-clear-menu"_spr);
-        menu->addChild(button);
         menu->setPosition({ CCDirector::get()->getWinSize().width / 2.f, 20.f });
         this->addChild(menu, 20);
+        m_fields->menu = menu;
+        this->showButtons();
     }
 };

@@ -48,10 +48,17 @@ struct Sim {
     }
 };
 
-bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false) {
+bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0) {
     map.build(); Solver solver; solver.begin(map, 7);
     Sim sim{ map, end, modes, {} }; std::vector<Sim::S> saves; int replays = 0; long ticks = 0; bool exact = false;
     while (solver.tries() < limit) {
+        if (quitAfter && solver.tries() == quitAfter) {
+            // Close the game, open it again and go on from the saved clicks.
+            int before = solver.bestTick(); auto saved = solver.best(); solver.begin(map, 99); solver.loadRun(saved);
+            sim.s = {}; int i = 0; while (!sim.step(i < (int)saved.size() && saved[i])) i++;
+            solver.onReplayDeath(i); saves.clear(); quitAfter = 0;
+            if (i < before) { std::printf("FAIL %s forgot progress (%d < %d)\n", name, i, before); return false; }
+        }
         int base = solver.baseTick(); if (!exact) saves.resize(solver.checkpointCount());
         int t = base;
         if (exact) { sim.s = {}; for (int i = 0; i < base; i++) sim.step(solver.best()[i]); }
@@ -105,6 +112,7 @@ int main(int argc, char** argv) {
     { LevelMap m; for (float x = 700; x < 7000; x += r(150, 330)) spike(m, x, rng() % 2 ? 0 : 276); ok &= run("ball", m, 7500, { { 300, Mode::Ball } }, 20000); }
     { LevelMap m; for (float x = 600; x < 2500; x += r(200, 400)) spike(m, x); corridor(m, 3000, 5000, 85, 20); corridor(m, 5400, 7000, 50, 30);
       ok &= run("mixed", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 20000);
-      ok &= run("mixed, bad saves", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 40000, true); }
+      ok &= run("mixed, bad saves", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 40000, true);
+      ok &= run("mixed, resumed", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 20000, false, 5); }
     return ok ? 0 : 1;
 }
