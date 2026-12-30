@@ -23,10 +23,11 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
     }
 
     $override
-    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+    void processQueuedButtons(float dt, bool clearInputQueue) {
+        // Click at the moment real key presses count. Other bots do the same.
+        GJBaseGameLayer::processQueuedButtons(dt, clearInputQueue);
         auto layer = PlayLayer::get();
         if (layer && static_cast<GJBaseGameLayer*>(layer) == this) Bot::get().onTick(this);
-        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
     }
 
     // While the bot plays, real key presses must not get mixed in.

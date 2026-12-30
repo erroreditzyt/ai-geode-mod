@@ -23,7 +23,7 @@ Everything is saved by itself. What the pause menu shows depends on the level:
 
 F6 does the same as the first button. If the level gets updated, the old saves are not used.
 
-**Get Macro** saves the run as a `.gdr2` file and opens its folder. GDR2 is a format other bots can read, but their timing can be slightly different, so a macro may not work in every one.
+**Get Macro** saves the run as a `.gdr2` file and opens its folder. Play it in the other bot at 240 TPS, in normal mode, with click between steps off. If it dies at the first jumps, change **Macro Offset** in the settings to 1 or -1 and get the macro again.
 
 ## How it works
 

@@ -14,6 +14,7 @@ struct MacroInfo {
     uint32_t levelId = 0;
     int gameVersion = 0;
     double ticksPerSecond = 240.0;
+    int firstFrame = 0; // the game's own number for tick 0 of the run
     bool twoPlayer = false; // write the same clicks for player 2
 };
 
@@ -40,11 +41,14 @@ class MacroWriter {
 
 public:
     static std::string write(std::vector<uint8_t> const& run, MacroInfo const& info) {
-        // A click is a tick where the button changes. The tick counts from 0.
+        // A click is a tick where the button changes.
         std::vector<std::pair<uint64_t, bool>> clicks;
         bool held = false;
         for (size_t i = 0; i < run.size(); i++) {
-            if (static_cast<bool>(run[i]) != held) clicks.push_back({ i, held = !held });
+            if (static_cast<bool>(run[i]) == held) continue;
+            held = !held;
+            auto frame = static_cast<int64_t>(i) + info.firstFrame;
+            clicks.push_back({ static_cast<uint64_t>(std::max<int64_t>(frame, 0)), held });
         }
 
         MacroWriter w;

@@ -24,7 +24,7 @@ public:
 
     // Runs instead of the game's update. `step` is the game's own update.
     void update(PlayLayer* layer, float dt, std::function<void(float)> const& step);
-    // Called once for every physics tick, right before the game runs it.
+    // Called at every point where the game takes input. It acts once per whole tick.
     void onTick(GJBaseGameLayer* layer);
     void onDeath() { m_dead = true; }
     void onEnd() { m_won = true; }
@@ -68,7 +68,12 @@ private:
     bool m_resuming = false;    // checking saved progress, so dying is expected
     int m_progressTick = 0;     // how far the saved progress goes
     double m_lastSave = 0.0;
-    int m_ticksPerStep = 1;
+    // GD runs every tick in two halves and counts those. Clicks only go on whole
+    // ticks (240 a second), because that is all other bots can play back.
+    int m_partsPerTick = 2;
+    bool m_measured = false;
+    int m_firstFrame = 0; // the game's number for our tick 0
+    int m_lastFrame = -1;
     float m_bestPercent = 0.f;
     cocos2d::CCLabelBMFont* m_label = nullptr; // owned by the UI layer
 

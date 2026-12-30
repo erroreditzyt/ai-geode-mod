@@ -98,17 +98,20 @@ namespace {
         return hash;
     }
 
-    std::string runName(std::string const& key) { return "run-" + key + ".txt"; }
-    std::string progressName(std::string const& key) { return "progress-" + key + ".txt"; }
+    std::string runName(std::string const& key) { return "run3-" + key + ".txt"; }
+    std::string progressName(std::string const& key) { return "progress3-" + key + ".txt"; }
+    // From before 1.4.0, with clicks on half ticks.
+    std::string oldRunName(std::string const& key) { return "run-" + key + ".txt"; }
+    std::string oldProgressName(std::string const& key) { return "progress-" + key + ".txt"; }
 
     struct SavedRun {
         std::vector<uint8_t> ticks;
-        int ticksPerStep = 1;
+        int firstFrame = 0;
     };
 
-    // "auto-clear 2", the ticks per step, then the length of each release/hold in turn.
-    std::string encode(std::vector<uint8_t> const& run, int ticksPerStep) {
-        std::string out = fmt::format("auto-clear 2 {}", ticksPerStep);
+    // "auto-clear 3", the game's number for the first tick, then the length of each release/hold in turn.
+    std::string encode(std::vector<uint8_t> const& run, int firstFrame) {
+        std::string out = fmt::format("auto-clear 3 {}", firstFrame);
         uint8_t current = 0;
         int length = 0;
         for (auto value : run) {
@@ -129,14 +132,23 @@ namespace {
         std::string name;
         int version = 0;
         SavedRun run;
-        if (!(in >> name >> version) || name != "auto-clear" || version < 1 || version > 2) return std::nullopt;
-        if (version == 2 && (!(in >> run.ticksPerStep) || run.ticksPerStep < 1 || run.ticksPerStep > 16)) return std::nullopt;
+        if (!(in >> name >> version) || name != "auto-clear" || version < 1 || version > 3) return std::nullopt;
+        int extra = version == 1 ? 2 : 0; // version 1 had two half ticks per tick and no number
+        if (version > 1 && !(in >> extra)) return std::nullopt;
+        if (version == 3) run.firstFrame = extra;
         uint8_t value = 0;
         for (int length; in >> length; value ^= 1) {
-            if (length < 0 || run.ticks.size() + length > static_cast<size_t>(MAX_TICKS)) return std::nullopt;
+            if (length < 0 || run.ticks.size() + length > static_cast<size_t>(MAX_TICKS) * 2) return std::nullopt;
             run.ticks.insert(run.ticks.end(), length, value);
         }
         if (run.ticks.empty()) return std::nullopt;
+        if (version < 3 && extra > 1) {
+            // Keep one value per whole tick. A click can move by half a tick, so
+            // the result has to be checked again.
+            std::vector<uint8_t> whole;
+            for (size_t i = 0; i < run.ticks.size(); i += static_cast<size_t>(extra)) whole.push_back(run.ticks[i]);
+            run.ticks = std::move(whole);
+        }
         return run;
     }
 }
@@ -206,17 +218,23 @@ void Bot::start(PlayLayer* layer) {
     m_resuming = false;
     m_progressTick = 0;
     m_lastSave = 0.0;
-    m_ticksPerStep = 1;
+    m_measured = false;
+    m_firstFrame = 0;
+    m_lastFrame = -1;
     m_bestPercent = 0.f;
     if (auto run = readRun(runName(m_key))) {
         // Already checked, so play it right away. If it dies anyway, the bot goes
         // back to learning from that spot.
-        m_ticksPerStep = run->ticksPerStep;
+        m_firstFrame = run->firstFrame;
         m_solver.loadRun(std::move(run->ticks));
         this->beginPhase(layer, Phase::Play);
-    } else if (auto progress = readRun(progressName(m_key))) {
+    } else if (auto progress = [&] {
+        for (auto& name : { progressName(m_key), oldRunName(m_key), oldProgressName(m_key) }) {
+            if (auto found = readRun(name)) return found;
+        }
+        return std::optional<SavedRun>();
+    }()) {
         // Replay what it knows from 0% to see how far that really gets.
-        m_ticksPerStep = progress->ticksPerStep;
         m_solver.loadRun(std::move(progress->ticks));
         m_progressTick = m_solver.bestTick();
         m_resuming = true;
@@ -317,6 +335,7 @@ void Bot::restart(PlayLayer* layer) {
     GameToolbox::fast_srand(1); // random triggers do the same thing every time
 
     m_tick = search && !m_exact ? m_solver.baseTick() : 0;
+    m_lastFrame = m_tick > 0 ? m_firstFrame + m_tick - 1 : -1;
     m_dead = m_won = m_hasLast = false;
     if (search) m_solver.startTry();
 }
@@ -334,6 +353,11 @@ void Bot::placeCheckpoint(PlayLayer* layer) {
 
 void Bot::onTick(GJBaseGameLayer* layer) {
     if (!this->controlling() || m_dead || m_won) return;
+    int const frame = static_cast<int>(layer->m_gameState.m_currentProgress) / m_partsPerTick;
+    if (frame == m_lastFrame) return; // still the same tick
+    m_lastFrame = frame;
+    if (m_tick == 0) m_firstFrame = frame;
+    else if (m_phase == Phase::Check && frame != m_firstFrame + m_tick) log::warn("Tick {} is frame {}", m_tick, frame);
     auto player = layer->m_player1;
     auto pos = player->getPosition();
 
@@ -381,11 +405,22 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
 
     layer->m_resumeTimer = 0;
     int const before = m_tick;
+    int const progress = static_cast<int>(layer->m_gameState.m_currentProgress);
     step(STEP);
     if (!this->controlling()) return false;
     if (layer->m_levelEndAnimationStarted || layer->m_hasCompletedLevel) m_won = true;
 
-    if (m_tick > before && m_tick < 240) m_ticksPerStep = std::clamp(m_tick - before, 1, 16);
+    // Right after a start from 0%, measure how many parts GD splits a tick into.
+    if (!m_measured && m_tick <= 2 && layer->m_gameState.m_timeWarp >= 1.f) {
+        int const parts = static_cast<int>(layer->m_gameState.m_currentProgress) - progress;
+        m_measured = parts >= 1;
+        if (parts >= 1 && parts <= 8 && parts != m_partsPerTick) {
+            log::info("GD counts {} parts per tick", parts);
+            m_partsPerTick = parts;
+            m_needsRestart = true;
+            return true;
+        }
+    }
     m_idleSteps = m_tick == before ? m_idleSteps + 1 : 0;
     if (m_idleSteps > 2000 || m_tick > MAX_TICKS) {
         this->stop(layer, "Auto Clear: this level does not seem to end", NotificationIcon::Error);
@@ -512,12 +547,17 @@ bool Bot::hasSavedRun(PlayLayer* layer) {
 }
 
 bool Bot::hasProgress(PlayLayer* layer) {
-    return asp::fs::exists(Mod::get()->getSaveDir() / progressName(this->levelKey(layer)));
+    auto& key = this->levelKey(layer);
+    for (auto& name : { progressName(key), oldRunName(key), oldProgressName(key) }) {
+        if (asp::fs::exists(Mod::get()->getSaveDir() / name)) return true;
+    }
+    return false;
 }
 
 bool Bot::deleteSaved(PlayLayer* layer) {
     bool ok = true;
-    for (auto& name : { runName(this->levelKey(layer)), progressName(this->levelKey(layer)) }) {
+    auto& key = this->levelKey(layer);
+    for (auto& name : { runName(key), progressName(key), oldRunName(key), oldProgressName(key) }) {
         auto path = Mod::get()->getSaveDir() / name;
         if (asp::fs::exists(path) && !asp::fs::remove(path)) ok = false;
     }
@@ -525,7 +565,7 @@ bool Bot::deleteSaved(PlayLayer* layer) {
 }
 
 bool Bot::write(std::string const& file) {
-    auto res = file::writeString(Mod::get()->getSaveDir() / file, encode(m_solver.best(), m_ticksPerStep));
+    auto res = file::writeString(Mod::get()->getSaveDir() / file, encode(m_solver.best(), m_firstFrame));
     if (!res) log::error("Could not save {}", file);
     return static_cast<bool>(res);
 }
@@ -551,7 +591,7 @@ bool Bot::exportMacro(PlayLayer* layer) {
     info.levelName = level->m_levelName;
     info.levelId = static_cast<uint32_t>(level->m_levelID.value());
     info.gameVersion = GEODE_COMP_GD_VERSION;
-    info.ticksPerSecond = 240.0 * saved->ticksPerStep;
+    info.firstFrame = saved->firstFrame + static_cast<int>(Mod::get()->getSettingValue<int64_t>("macro-offset"));
     info.twoPlayer = layer->m_levelSettings->m_twoPlayerMode;
 
     // Keep only characters that every file system allows.
