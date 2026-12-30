@@ -40,6 +40,7 @@ void Solver::startTry() {
     m_holdUntil = m_waitUntil = 0;
     m_targetTick = -1000;
     m_reactedX = -1e9f;
+    m_movingTick = -1000;
 
     Plan p;
     int const base = baseTick();
@@ -62,6 +63,7 @@ void Solver::startTry() {
     p.oddGap = chance(.25f);
     p.lateHops = chance(.7f);
     p.watchSecond = chance(.5f);
+    p.foresee = chance(.7f) ? 1.f : real(0.f, 1.f);
     m_hopMargin = real(0.f, 25.f);
     p.reactAt = real(8.f, 75.f);
     p.meanWait = whole(6, 110);
@@ -153,12 +155,36 @@ void Solver::randomClicks(int tick) {
     if (chance(1.f / m_plan.meanWait)) tap(tick, 1 + whole(0, m_plan.meanHold * 2));
 }
 
+// Calls func for everything in this slice of the level. Moving objects are given
+// where they should be by the time the player gets there.
+template <class Func>
+void Solver::forEachIn(View const& v, float fromX, float toX, Func&& func) {
+    m_map.forEachIn(fromX, toX, func);
+    if (!m_lookup) return;
+    if (v.tick - m_movingTick >= 6 || v.tick < m_movingTick) {
+        m_movingTick = v.tick;
+        m_moving.clear();
+        m_lookup(v, m_moving);
+    }
+    float const speed = std::max(std::abs(v.dx), .1f);
+    int const age = v.tick - m_movingTick;
+    for (auto t : m_moving) {
+        float const x = std::clamp(v.x, t.minX, t.maxX);
+        float const ticks = (std::min(std::abs(x - v.x) / speed, 240.f)) * m_plan.foresee + static_cast<float>(age);
+        t.minX += t.vx * ticks;
+        t.maxX += t.vx * ticks;
+        t.minY += t.vy * ticks;
+        t.maxY += t.vy * ticks;
+        if (t.maxX >= fromX && t.minX <= toX) func(t);
+    }
+}
+
 // On the ground: click when a hazard or orb is a chosen distance ahead.
 bool Solver::react(View const& v) {
     if (v.tick >= m_waitUntil) {
         float dir = v.dx < 0.f ? -1.f : 1.f;
         float edge = v.x + dir * 85.f;
-        m_map.forEachIn(std::min(v.x, edge), std::max(v.x, edge), [&](Thing const& t) {
+        forEachIn(v, std::min(v.x, edge), std::max(v.x, edge), [&](Thing const& t) {
             if (v.tick < m_waitUntil || t.kind == Kind::Pad || t.kind == Kind::Portal) return;
             float ahead = (t.midX() - v.x) * dir;
             float side = v.mode == Mode::Ball || v.mode == Mode::Spider ? 60.f : 38.f;
@@ -180,7 +206,11 @@ bool Solver::steer(View const& v) {
     if (v.tick - m_targetTick >= 6) {
         m_targetTick = v.tick;
         float at = v.x + (v.dx < 0.f ? -m_plan.look : m_plan.look);
-        auto gaps = m_map.gaps(at - 10.f, at + 10.f, v.floorY, v.ceilY);
+        std::vector<Gap> walls;
+        forEachIn(v, at - 10.f, at + 10.f, [&](Thing const& t) {
+            if (t.kind == Kind::Solid || t.kind == Kind::Hazard) walls.push_back({ t.minY, t.maxY });
+        });
+        auto gaps = LevelMap::openGaps(std::move(walls), v.floorY, v.ceilY);
         std::erase_if(gaps, [&](Gap const& g) { return g.size() < need; });
         if (!gaps.empty()) {
             Gap pick = gaps[0];
@@ -204,7 +234,7 @@ bool Solver::steer(View const& v) {
                 float const size = need / 2.f + 2.f;
                 float const from = v.x - 15.f, to = v.x + 15.f + m_plan.look * .4f;
                 float base = v.upsideDown ? -v.ceilY : v.floorY;
-                m_map.forEachIn(std::min(from, to), std::max(from, to), [&](Thing const& t) {
+                forEachIn(v, std::min(from, to), std::max(from, to), [&](Thing const& t) {
                     if (t.kind != Kind::Solid && t.kind != Kind::Hazard) return;
                     if (t.midY() * flip < v.y * flip) base = std::max(base, v.upsideDown ? -t.minY : t.maxY);
                 });

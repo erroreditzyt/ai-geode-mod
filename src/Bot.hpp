@@ -52,6 +52,17 @@ public:
 private:
     Phase m_phase = Phase::Off;
     bot::Solver m_solver;
+    // Anything in a group can be moved, scaled or switched on and off by triggers,
+    // so these are looked at again and again while playing.
+    struct Moving {
+        GameObject* object;
+        bot::Kind kind;
+        float left, right, down, up; // size around its position
+        float scaleX, scaleY;        // scale when it was measured
+        float lastX = 0.f, lastY = 0.f;
+        int lastTick = -1000;
+    };
+    std::vector<Moving> m_moving;
     std::string m_summary, m_key;
 
     bool m_toggle = false, m_used = false, m_internal = false, m_sending = false;
@@ -88,6 +99,7 @@ private:
     bool stepOnce(PlayLayer* layer, std::function<void(float)> const& step);
     void hold(GJBaseGameLayer* layer, bool down);
     void updateLabel(PlayLayer* layer);
+    void findMoving(bot::View const& view, std::vector<bot::Thing>& out);
     std::string const& levelKey(PlayLayer* layer);
     void saveRun();
     void saveProgress();

@@ -12,6 +12,7 @@
 #include "LevelMap.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <unordered_map>
 #include <vector>
@@ -48,6 +49,10 @@ struct View {
 class Solver {
 public:
     void begin(LevelMap map, uint32_t seed);
+
+    // Fills in the moving objects around the player, where they are right now.
+    using Lookup = std::function<void(View const&, std::vector<Thing>&)>;
+    void setLookup(Lookup lookup) { m_lookup = std::move(lookup); }
 
     // Tick the next try has to start from. 0 is the start of the level.
     int baseTick() const { return m_checkpoints.empty() ? 0 : m_checkpoints.back(); }
@@ -92,6 +97,7 @@ private:
         Fly fly = Fly::Steer;
         float look = 90.f, lead = 20.f, bias = 0.f, reactAt = 30.f;
         bool oddGap = false;
+        float foresee = 1.f; // how much to trust that moving objects keep moving the same way
         bool watchSecond = false; // in dual sections, react to player 2 instead of player 1
         bool lateHops = false; // UFO: hop as late as possible instead of aiming for the middle
         int meanWait = 40, meanHold = 12;
@@ -106,7 +112,10 @@ private:
         int visits; // how often it was used as a starting point
     };
 
-    LevelMap m_map;
+    LevelMap m_map; // everything that stays where it is
+    Lookup m_lookup;
+    std::vector<Thing> m_moving;
+    int m_movingTick = -1000;
     std::mt19937 m_rng;
     std::vector<uint8_t> m_best, m_current;
     std::vector<uint8_t> m_script; // the best run with its clicks moved a little
@@ -135,6 +144,8 @@ private:
     int backoff() const;
     void dropCheckpointsAfter(int tick);
     void tap(int tick, int length);
+    template <class Func>
+    void forEachIn(View const& view, float fromX, float toX, Func&& func);
     void randomClicks(int tick);
     int nudgeClicks(int from);
     void remember(View const& view);

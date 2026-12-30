@@ -1,3 +1,7 @@
+# 1.6.0
+- Moving objects: the bot follows them live and aims for where they will be
+- Objects that triggers switch on, off or scale are followed too
+
 # 1.5.0
 - Dual sections: the bot now watches both players
 - Robot, spider and dual are part of the tests

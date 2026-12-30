@@ -19,6 +19,7 @@ enum class Kind { Solid, Hazard, Orb, Pad, Portal };
 struct Thing {
     Kind kind;
     float minX, minY, maxX, maxY;
+    float vx = 0.f, vy = 0.f; // movement per tick, for moving objects
     float midX() const { return (minX + maxX) / 2.f; }
     float midY() const { return (minY + maxY) / 2.f; }
 };
@@ -78,12 +79,8 @@ public:
         }
     }
 
-    // The open vertical spaces between low and high in this slice of the level.
-    std::vector<Gap> gaps(float fromX, float toX, float low, float high) const {
-        std::vector<Gap> walls;
-        forEachIn(fromX, toX, [&](Thing const& t) {
-            if (t.kind == Kind::Solid || t.kind == Kind::Hazard) walls.push_back({ t.minY, t.maxY });
-        });
+    // The open vertical spaces between low and high that these walls leave.
+    static std::vector<Gap> openGaps(std::vector<Gap> walls, float low, float high) {
         std::sort(walls.begin(), walls.end(), [](Gap const& a, Gap const& b) { return a.low < b.low; });
         std::vector<Gap> open;
         float y = low;

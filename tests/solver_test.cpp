@@ -7,13 +7,20 @@
 #include <tuple>
 using namespace bot;
 
+// A thing that swings up and down.
+struct Mover {
+    Thing thing; float size, speed, phase;
+    Thing at(int tick) const { Thing t = thing; float d = size * std::sin(phase + tick * speed); t.minY += d; t.maxY += d; return t; }
+};
+
 struct Sim {
     LevelMap const& map; float endX; std::vector<std::pair<float, Mode>> modes;
-    struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; int boost = 0;
+    struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; int boost = 0; int tick = 0;
         float y2 = 285, vy2 = 0, dy2 = 0; bool flip2 = true, last2 = false, buffer2 = false; int boost2 = 0; } s;
-    bool dual = false;
+    bool dual = false; std::vector<Mover> movers;
     void swap() { std::swap(s.y, s.y2); std::swap(s.vy, s.vy2); std::swap(s.dy, s.dy2); std::swap(s.flip, s.flip2); std::swap(s.last, s.last2); std::swap(s.buffer, s.buffer2); std::swap(s.boost, s.boost2); }
     int step(bool hold) {
+        s.tick++;
         float x = s.x; int a = body(hold);
         if (!dual || a) return a;
         s.x = x; swap(); a = body(hold); swap(); return a;
@@ -40,7 +47,7 @@ struct Sim {
         if (s.y > top - 15 && (fly || dual || s.mode == Mode::Ball || s.mode == Mode::Spider)) land(top - 15);
         if (!hold) s.boost = 0;
         int res = 0; float r = s.mode == Mode::Wave ? 5 : 15;
-        map.forEachIn(s.x - 15, s.x + 15, [&](Thing const& t) {
+        auto touch = [&](Thing const& t) {
             if (s.x + r <= t.minX || s.x - r >= t.maxX || s.y + r <= t.minY || s.y - r >= t.maxY) return;
             if (t.kind == Kind::Hazard || (t.kind == Kind::Solid && s.mode == Mode::Wave)) { res = 1; return; }
             if (t.kind == Kind::Orb && s.buffer) { s.vy = 610; s.buffer = false; return; }
@@ -48,7 +55,9 @@ struct Sim {
             if (oldY - r >= t.maxY - 9) land(t.maxY + r);
             else if ((fly || s.mode == Mode::Ball) && oldY + r <= t.minY + 9) land(t.minY - r);
             else res = 1;
-        });
+        };
+        map.forEachIn(s.x - 15, s.x + 15, touch);
+        for (auto& m : movers) if (std::abs(m.thing.minX - s.x) < 100) touch(m.at(s.tick));
         if (ground && s.buffer && !fly) {
             if (s.mode == Mode::Ball) { s.flip = !s.flip; s.buffer = false; }
             else if (s.mode == Mode::Robot) { s.vy = 340 * g; s.boost = 60; s.buffer = false; }
@@ -63,9 +72,14 @@ struct Sim {
     }
 };
 
-bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false) {
+bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
     map.build(); Solver solver; solver.begin(map, 7);
-    Sim sim{ map, end, modes, {} }; sim.dual = dual; std::vector<Sim::S> saves; int replays = 0; long ticks = 0; bool exact = false;
+    Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.movers = movers; std::vector<Sim::S> saves;
+    if (live && !movers.empty()) solver.setLookup([&](View const& v, std::vector<Thing>& out) {
+        for (auto& m : movers) if (std::abs(m.thing.minX - v.x) < 420) {
+            Thing t = m.at(sim.s.tick); t.vy = t.minY - m.at(sim.s.tick - 6).minY; t.vy /= 6; out.push_back(t);
+        }
+    }); int replays = 0; long ticks = 0; bool exact = false;
     while (solver.tries() < limit) {
         if (quitAfter && solver.tries() == quitAfter) {
             // Close the game, open it again and go on from the saved clicks.
@@ -114,7 +128,7 @@ int main(int argc, char** argv) {
     auto corridor = [&](LevelMap& m, float from, float to, float size, float move) {
         float y = 130; for (float x = from; x < to; x += 60) { y = std::clamp(y + r(-move, move), 40.f, 260.f - size);
             m.add({ Kind::Hazard, x, 0, x + 60, y }); m.add({ Kind::Hazard, x, y + size, x + 60, 300 }); } };
-    bool ok = true;
+    bool ok = true, live = argc < 3; // a second argument turns off looking at moving objects
     { LevelMap m; for (float x = 600; x < 9000; x += r(170, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); } ok &= run("cube spikes", m, 9500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 6000; x += 390) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Solid, x + 60, 0, x + 90, 30 }); m.add({ Kind::Solid, x + 165, 0, x + 195, 60 }); } ok &= run("cube platforms", m, 6500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 5000; x += 500) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Orb, x + 85, 40, x + 115, 75 }); } ok &= run("cube orbs", m, 5500, {}, 20000); }
@@ -138,5 +152,15 @@ int main(int argc, char** argv) {
       if (furthest(m, 6500, {}, true) < 0) ok &= run("dual cube", m, 6500, {}, 20000, false, 0, true); }
     { LevelMap m; for (float x = 600; x < 6000; x += r(150, 260)) { float h = r(20, 85); m.add({ Kind::Hazard, x, 0, x + 30, h }); m.add({ Kind::Hazard, x, 300 - r(20, 85), x + 30, 300 }); if (rng() % 2) m.add({ Kind::Hazard, x, 140, x + 30, 160 }); }
       ok &= run("dual ship", m, 6500, { { 300, Mode::Ship } }, 20000, false, 0, true); }
+    for (Mode mode : { Mode::Ship, Mode::Wave, Mode::Ufo }) {
+        LevelMap m; m.add({ Kind::Pad, 6400, 0, 6430, 5 }); std::vector<Mover> movers;
+        float gap = mode == Mode::Wave ? 60 : mode == Mode::Ship ? 90 : 110;
+        for (float x = 600; x < 6000; x += r(170, 260)) {
+            float y = r(80, 220 - gap), size = r(20, 60), speed = r(.01f, .03f), phase = r(0, 6);
+            movers.push_back({ { Kind::Hazard, x, -300, x + 30, y }, size, speed, phase });
+            movers.push_back({ { Kind::Hazard, x, y + gap, x + 30, 600 }, size, speed, phase });
+        }
+        ok &= run(mode == Mode::Ship ? "moving, ship" : mode == Mode::Wave ? "moving, wave" : "moving, ufo", m, 6500, { { 300, mode } }, 20000, false, 0, false, movers, live);
+    }
     return ok ? 0 : 1;
 }

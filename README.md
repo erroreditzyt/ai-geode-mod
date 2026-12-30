@@ -30,7 +30,7 @@ F6 does the same as the first button. If the level gets updated, the old saves a
 | Step | What happens |
 | --- | --- |
 | Scan | Reads every spike, block, orb, pad and portal, and lists the gamemodes in order. |
-| Learn | Plays the level with GD's own physics, one tick (1/240 s) at a time. After a death it goes back a bit and tries other clicks there. Ship, wave, UFO and swing steer toward the gaps found by the scan. In dual sections it watches both players. At a hard part it remembers many different heights and speeds and goes on from each of them. |
+| Learn | Plays the level with GD's own physics, one tick (1/240 s) at a time. After a death it goes back a bit and tries other clicks there. Ship, wave, UFO and swing steer toward the gaps found by the scan. In dual sections it watches both players. Moving objects are followed live, and it aims for where they will be. At a hard part it remembers many different heights and speeds and goes on from each of them. |
 | Check | Replays the full run from 0%. If it dies, it keeps the good part and goes on learning. |
 | Play | Plays the run at normal speed. |
 

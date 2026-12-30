@@ -160,9 +160,11 @@ Bot& Bot::get() {
 
 LevelMap Bot::scan(PlayLayer* layer) {
     LevelMap map;
+    int counts[5] = {};
+    m_moving.clear();
     std::vector<std::pair<float, char const*>> modes;
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
-        if (!obj || obj->m_isNoTouch || obj->m_isGroupDisabled) continue;
+        if (!obj || obj->m_isNoTouch) continue;
         auto kind = kindOf(obj->m_objectType);
         if (!kind || (*kind == Kind::Solid && obj->m_isPassable)) continue;
 
@@ -172,7 +174,15 @@ LevelMap Bot::scan(PlayLayer* layer) {
             float r = obj->m_objectRadius * std::max(std::abs(obj->getScaleX()), std::abs(obj->getScaleY()));
             rect = CCRect(pos.x - r, pos.y - r, r * 2.f, r * 2.f);
         }
-        map.add({ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY() });
+        counts[static_cast<int>(*kind)]++;
+        if (obj->m_groupCount > 0) {
+            float const x = static_cast<float>(obj->m_positionX), y = static_cast<float>(obj->m_positionY);
+            m_moving.push_back({
+                obj, *kind, x - rect.getMinX(), rect.getMaxX() - x, y - rect.getMinY(), rect.getMaxY() - y,
+                obj->getScaleX(), obj->getScaleY()
+            });
+        }
+        else map.add({ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY() });
         if (auto name = modePortalName(obj->m_objectType)) modes.push_back({ pos.x, name });
     }
     map.build();
@@ -185,13 +195,41 @@ LevelMap Bot::scan(PlayLayer* layer) {
         else if (!order.ends_with("...")) order += " ...";
     }
     m_summary = fmt::format(
-        "{} spikes, {} blocks, {} orbs, {} pads, {} portals",
-        map.count(Kind::Hazard), map.count(Kind::Solid), map.count(Kind::Orb),
-        map.count(Kind::Pad), map.count(Kind::Portal)
+        "{} spikes, {} blocks, {} orbs, {} pads, {} portals, {} can move",
+        counts[static_cast<int>(Kind::Hazard)], counts[static_cast<int>(Kind::Solid)], counts[static_cast<int>(Kind::Orb)],
+        counts[static_cast<int>(Kind::Pad)], counts[static_cast<int>(Kind::Portal)], m_moving.size()
     );
     if (!order.empty()) m_summary += "\nModes: " + order;
     log::info("Scan: {}", m_summary);
     return map;
+}
+
+// Reads where the moving objects near the player are, and how fast they go.
+void Bot::findMoving(View const& view, std::vector<Thing>& out) {
+    constexpr float AROUND = 420.f;
+    for (auto& m : m_moving) {
+        float const x = static_cast<float>(m.object->m_positionX);
+        if (std::abs(x - view.x) > AROUND + m.left + m.right) continue;
+        float const y = static_cast<float>(m.object->m_positionY);
+        int const ticks = view.tick - m.lastTick;
+        bool const known = ticks > 0 && ticks <= 12;
+        float const vx = known ? (x - m.lastX) / static_cast<float>(ticks) : 0.f;
+        float const vy = known ? (y - m.lastY) / static_cast<float>(ticks) : 0.f;
+        m.lastX = x;
+        m.lastY = y;
+        m.lastTick = view.tick;
+        if (m.object->m_isGroupDisabled) continue; // switched off right now
+
+        float const sx = m.scaleX != 0.f ? std::abs(m.object->getScaleX() / m.scaleX) : 1.f;
+        float const sy = m.scaleY != 0.f ? std::abs(m.object->getScaleY() / m.scaleY) : 1.f;
+        Thing thing{ m.kind, x - m.left * sx, y - m.down * sy, x + m.right * sx, y + m.up * sy };
+        // A jump this big is a teleport, not a speed.
+        if (std::abs(vx) < 10.f && std::abs(vy) < 10.f) {
+            thing.vx = vx;
+            thing.vy = vy;
+        }
+        out.push_back(thing);
+    }
 }
 
 void Bot::start(PlayLayer* layer) {
@@ -215,6 +253,9 @@ void Bot::start(PlayLayer* layer) {
 
     this->levelKey(layer);
     m_solver.begin(this->scan(layer), 12345u);
+    if (!m_moving.empty()) {
+        m_solver.setLookup([this](View const& view, std::vector<Thing>& out) { this->findMoving(view, out); });
+    }
     m_resuming = false;
     m_progressTick = 0;
     m_lastSave = 0.0;
@@ -285,6 +326,7 @@ void Bot::onNewLevel() {
     m_toggle = m_holding = m_used = false;
     m_label = nullptr; // went away with the old level
     m_key.clear();
+    m_moving.clear(); // these objects are gone
 }
 
 void Bot::restoreStats(GJGameLevel* level) {
@@ -337,6 +379,7 @@ void Bot::restart(PlayLayer* layer) {
     m_tick = search && !m_exact ? m_solver.baseTick() : 0;
     m_lastFrame = m_tick > 0 ? m_firstFrame + m_tick - 1 : -1;
     m_dead = m_won = m_hasLast = m_hadSecond = false;
+    for (auto& m : m_moving) m.lastTick = -1000;
     if (search) m_solver.startTry();
 }
 
