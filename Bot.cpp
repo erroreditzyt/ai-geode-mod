@@ -1,0 +1,457 @@
+#include "Bot.hpp"
+
+#include <chrono>
+#include <sstream>
+
+using namespace geode::prelude;
+using namespace bot;
+
+namespace {
+    // Every update is exactly one physics step, in the search and in the final
+    // run, so both play out the same.
+    constexpr float STEP = 1.f / 240.f;
+    constexpr int MAX_TICKS = 240 * 60 * 30;
+
+    Mode modeOf(PlayerObject* p) {
+        if (p->m_isShip) return Mode::Ship;
+        if (p->m_isBall) return Mode::Ball;
+        if (p->m_isBird) return Mode::Ufo;
+        if (p->m_isDart) return Mode::Wave;
+        if (p->m_isRobot) return Mode::Robot;
+        if (p->m_isSpider) return Mode::Spider;
+        if (p->m_isSwing) return Mode::Swing;
+        return Mode::Cube;
+    }
+
+    std::optional<Kind> kindOf(GameObjectType type) {
+        switch (type) {
+            case GameObjectType::Solid:
+            case GameObjectType::Slope:
+            case GameObjectType::Breakable:
+                return Kind::Solid;
+            case GameObjectType::Hazard:
+            case GameObjectType::AnimatedHazard:
+                return Kind::Hazard;
+            case GameObjectType::YellowJumpRing:
+            case GameObjectType::PinkJumpRing:
+            case GameObjectType::RedJumpRing:
+            case GameObjectType::GravityRing:
+            case GameObjectType::GreenRing:
+            case GameObjectType::DropRing:
+            case GameObjectType::CustomRing:
+            case GameObjectType::DashRing:
+            case GameObjectType::GravityDashRing:
+            case GameObjectType::SpiderOrb:
+            case GameObjectType::TeleportOrb:
+                return Kind::Orb;
+            case GameObjectType::YellowJumpPad:
+            case GameObjectType::PinkJumpPad:
+            case GameObjectType::RedJumpPad:
+            case GameObjectType::GravityPad:
+            case GameObjectType::SpiderPad:
+                return Kind::Pad;
+            case GameObjectType::InverseGravityPortal:
+            case GameObjectType::NormalGravityPortal:
+            case GameObjectType::GravityTogglePortal:
+            case GameObjectType::ShipPortal:
+            case GameObjectType::CubePortal:
+            case GameObjectType::BallPortal:
+            case GameObjectType::UfoPortal:
+            case GameObjectType::WavePortal:
+            case GameObjectType::RobotPortal:
+            case GameObjectType::SpiderPortal:
+            case GameObjectType::SwingPortal:
+            case GameObjectType::RegularSizePortal:
+            case GameObjectType::MiniSizePortal:
+            case GameObjectType::DualPortal:
+            case GameObjectType::SoloPortal:
+            case GameObjectType::TeleportPortal:
+            case GameObjectType::InverseMirrorPortal:
+            case GameObjectType::NormalMirrorPortal:
+                return Kind::Portal;
+            default:
+                return std::nullopt;
+        }
+    }
+
+    char const* modePortalName(GameObjectType type) {
+        switch (type) {
+            case GameObjectType::ShipPortal: return "ship";
+            case GameObjectType::CubePortal: return "cube";
+            case GameObjectType::BallPortal: return "ball";
+            case GameObjectType::UfoPortal: return "ufo";
+            case GameObjectType::WavePortal: return "wave";
+            case GameObjectType::RobotPortal: return "robot";
+            case GameObjectType::SpiderPortal: return "spider";
+            case GameObjectType::SwingPortal: return "swing";
+            default: return nullptr;
+        }
+    }
+
+    // Changes whenever the level changes, so an old run is never used on a new version.
+    uint64_t fingerprint(std::string const& text) {
+        uint64_t hash = 14695981039346656037ull;
+        for (unsigned char c : text) hash = (hash ^ c) * 1099511628211ull;
+        return hash;
+    }
+}
+
+Bot& Bot::get() {
+    static Bot instance;
+    return instance;
+}
+
+LevelMap Bot::scan(PlayLayer* layer) {
+    LevelMap map;
+    std::vector<std::pair<float, char const*>> modes;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!obj || obj->m_isNoTouch || obj->m_isGroupDisabled) continue;
+        auto kind = kindOf(obj->m_objectType);
+        if (!kind || (*kind == Kind::Solid && obj->m_isPassable)) continue;
+
+        auto pos = obj->getPosition();
+        CCRect rect = obj->getObjectRect();
+        if (*kind == Kind::Hazard && obj->m_objectRadius > 0.f) {
+            float r = obj->m_objectRadius * std::max(std::abs(obj->getScaleX()), std::abs(obj->getScaleY()));
+            rect = CCRect(pos.x - r, pos.y - r, r * 2.f, r * 2.f);
+        }
+        map.add({ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY() });
+        if (auto name = modePortalName(obj->m_objectType)) modes.push_back({ pos.x, name });
+    }
+    map.build();
+
+    std::sort(modes.begin(), modes.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    std::string order;
+    for (auto& [x, name] : modes) {
+        log::info("Scan: {} portal at x = {}", name, x);
+        if (order.size() < 60) order += fmt::format("{}{}", order.empty() ? "" : " > ", name);
+        else if (!order.ends_with("...")) order += " ...";
+    }
+    m_summary = fmt::format(
+        "{} spikes, {} blocks, {} orbs, {} pads, {} portals",
+        map.count(Kind::Hazard), map.count(Kind::Solid), map.count(Kind::Orb),
+        map.count(Kind::Pad), map.count(Kind::Portal)
+    );
+    if (!order.empty()) m_summary += "\nModes: " + order;
+    log::info("Scan: {}", m_summary);
+    return map;
+}
+
+void Bot::start(PlayLayer* layer) {
+    if (layer->m_isPlatformer) {
+        Notification::create("Auto Clear does not work on platformer levels", NotificationIcon::Error)->show();
+        return;
+    }
+    auto level = layer->m_level;
+    if (!m_used) {
+        m_attempts = level->m_attempts.value();
+        m_jumps = level->m_jumps.value();
+        m_clicks = level->m_clicks.value();
+        m_normalPercent = level->m_normalPercent.value();
+        m_practicePercent = level->m_practicePercent;
+    }
+    m_used = true;
+    m_wasPractice = layer->m_isPracticeMode;
+    m_twoPlayer = layer->m_levelSettings->m_twoPlayerMode;
+    m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
+    m_failedReplays = m_idleSteps = 0;
+
+    std::string text = level->m_levelString;
+    // The level string can be empty, so mix in a few other things as well.
+    text += fmt::format("|{}|{}|{}", level->m_levelID.value(), layer->m_objects->count(), layer->m_levelLength);
+    m_file = fmt::format("run-{:016x}.txt", fingerprint(text));
+
+    m_solver.begin(this->scan(layer), 12345u);
+    if (this->loadRun()) this->beginPhase(layer, Phase::Check);
+    else this->beginPhase(layer, Phase::Search);
+}
+
+void Bot::beginPhase(PlayLayer* layer, Phase phase) {
+    m_phase = phase;
+    m_owedTime = 0.0;
+    // Checkpoints only exist in practice mode. Final runs use normal mode.
+    bool const practice = phase == Phase::Search;
+    if (layer->m_isPracticeMode != practice) {
+        m_internal = true;
+        layer->togglePracticeMode(practice);
+        m_internal = false;
+    }
+    m_needsRestart = true;
+}
+
+void Bot::stop(PlayLayer* layer, char const* message, NotificationIcon icon) {
+    if (!this->active()) return;
+    this->hold(layer, false);
+    m_phase = Phase::Off;
+    m_internal = true;
+    if (layer->m_isPracticeMode) layer->removeAllCheckpoints();
+    if (layer->m_isPracticeMode != m_wasPractice) layer->togglePracticeMode(m_wasPractice);
+    layer->resetLevel();
+    m_internal = false;
+    layer->m_isTestMode = true;
+    this->updateLabel(layer);
+    Notification::create(message, icon)->show();
+}
+
+void Bot::onInterrupted() {
+    if (m_internal || !this->active()) return;
+    m_phase = Phase::Off;
+    m_holding = false;
+    if (m_label) m_label->setVisible(false);
+}
+
+void Bot::onNewLevel() {
+    m_phase = Phase::Off;
+    m_toggle = m_holding = m_used = false;
+    m_label = nullptr; // went away with the old level
+}
+
+void Bot::restoreStats(GJGameLevel* level) {
+    if (!m_used || !level) return;
+    level->m_attempts = m_attempts;
+    level->m_jumps = m_jumps;
+    level->m_clicks = m_clicks;
+    level->m_normalPercent = m_normalPercent;
+    level->m_practicePercent = m_practicePercent;
+}
+
+void Bot::hold(GJBaseGameLayer* layer, bool down) {
+    if (m_holding == down) return;
+    m_holding = down;
+    m_sending = true;
+    layer->handleButton(down, static_cast<int>(PlayerButton::Jump), true);
+    if (m_twoPlayer) layer->handleButton(down, static_cast<int>(PlayerButton::Jump), false);
+    m_sending = false;
+}
+
+// Goes back to where the next try starts.
+void Bot::restart(PlayLayer* layer) {
+    m_needsRestart = false;
+    this->hold(layer, false);
+    m_internal = true;
+
+    bool const search = m_phase == Phase::Search;
+    auto count = [&] { return layer->m_checkpointArray ? layer->m_checkpointArray->count() : 0u; };
+    if (!search || m_exact) {
+        if (count() > 0) layer->removeAllCheckpoints();
+    } else {
+        while (count() > m_solver.checkpointCount()) {
+            auto before = count();
+            layer->removeCheckpoint(false); // the newest one
+            if (count() >= before) break;
+        }
+        if (count() != m_solver.checkpointCount()) {
+            log::warn("Checkpoints do not line up, switching to exact mode");
+            m_exact = true;
+            layer->removeAllCheckpoints();
+        }
+    }
+    layer->resetLevel();
+    m_internal = false;
+
+    layer->m_isTestMode = true;
+    layer->m_extraDelta = 0.0;
+    GameToolbox::fast_srand(1); // random triggers do the same thing every time
+
+    m_tick = search && !m_exact ? m_solver.baseTick() : 0;
+    m_dead = m_won = m_hasLast = false;
+    if (search) m_solver.startTry();
+}
+
+void Bot::placeCheckpoint(PlayLayer* layer) {
+    if (!m_exact) {
+        auto before = layer->m_checkpointArray->count();
+        m_internal = true;
+        layer->markCheckpoint();
+        m_internal = false;
+        if (layer->m_checkpointArray->count() != before + 1) return;
+    }
+    m_solver.checkpointPlaced(m_tick);
+}
+
+void Bot::onTick(GJBaseGameLayer* layer) {
+    if (!this->controlling() || m_dead || m_won) return;
+    auto player = layer->m_player1;
+    auto pos = player->getPosition();
+
+    View view;
+    view.tick = m_tick;
+    view.x = pos.x;
+    view.y = pos.y;
+    if (m_hasLast) {
+        view.dx = pos.x - m_lastX;
+        view.dy = pos.y - m_lastY;
+    }
+    m_lastX = pos.x;
+    m_lastY = pos.y;
+    m_hasLast = true;
+    view.upsideDown = player->m_isUpsideDown;
+    view.mini = player->m_vehicleSize < 1.f;
+    view.mode = modeOf(player);
+
+    auto& best = m_solver.best();
+    bool down = false;
+    if (m_phase == Phase::Search && m_tick >= m_solver.baseTick()) {
+        if (isFlying(view.mode)) {
+            view.floorY = layer->getMinPortalY();
+            view.ceilY = layer->getMaxPortalY();
+            if (view.ceilY - view.floorY < 30.f) {
+                view.floorY = pos.y - 300.f;
+                view.ceilY = pos.y + 300.f;
+            }
+        }
+        down = m_solver.decide(view);
+    } else {
+        down = m_tick < static_cast<int>(best.size()) && best[m_tick];
+        m_solver.noteMode(m_tick, view.mode);
+    }
+    this->hold(layer, down);
+    m_tick++;
+}
+
+// Runs one physics step and deals with what happened. False = stop for this frame.
+bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
+    if (m_needsRestart) this->restart(layer);
+    if (m_phase == Phase::Search && m_tick > m_solver.baseTick() && m_solver.wantsCheckpoint(m_tick)) {
+        this->placeCheckpoint(layer);
+    }
+
+    layer->m_resumeTimer = 0;
+    int const before = m_tick;
+    step(STEP);
+    if (!this->controlling()) return false;
+    if (layer->m_levelEndAnimationStarted || layer->m_hasCompletedLevel) m_won = true;
+
+    m_idleSteps = m_tick == before ? m_idleSteps + 1 : 0;
+    if (m_idleSteps > 2000 || m_tick > MAX_TICKS) {
+        this->stop(layer, "Auto Clear: this level does not seem to end", NotificationIcon::Error);
+        return false;
+    }
+
+    if (m_won) {
+        switch (m_phase) {
+            case Phase::Search:
+                m_solver.onWin();
+                this->beginPhase(layer, Phase::Check);
+                return true;
+            case Phase::Check:
+                this->saveRun();
+                Notification::create("Auto Clear: found a full run!", NotificationIcon::Success)->show();
+                this->beginPhase(layer, Phase::Play);
+                return false;
+            default:
+                this->hold(layer, false);
+                m_phase = Phase::Finish;
+                return false;
+        }
+    }
+    if (m_dead) {
+        if (m_phase == Phase::Search) {
+            m_solver.onDeath(m_tick - 1);
+            m_needsRestart = true;
+        } else {
+            // The full run went differently than with checkpoints. Keep the part
+            // that worked and go on from there.
+            log::info("Replay died at tick {}", m_tick - 1);
+            m_solver.onReplayDeath(m_tick - 1);
+            if (++m_failedReplays >= 3) m_exact = true;
+            this->beginPhase(layer, Phase::Search);
+        }
+    }
+    return true;
+}
+
+void Bot::update(PlayLayer* layer, float dt, std::function<void(float)> const& step) {
+    if (m_toggle && layer->m_started) {
+        m_toggle = false;
+        if (this->active()) this->stop(layer, "Auto Clear stopped", NotificationIcon::Info);
+        else this->start(layer);
+    }
+    if (!this->controlling()) {
+        if (this->active()) this->updateLabel(layer);
+        return step(dt);
+    }
+
+    using Clock = std::chrono::steady_clock;
+    auto const began = Clock::now();
+    auto spent = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - began).count(); };
+
+    if (this->hidden()) {
+        double const budget = static_cast<double>(Mod::get()->getSettingValue<int64_t>("search-power"));
+        while (this->hidden() && this->stepOnce(layer, step) && spent() < budget) {}
+    } else {
+        m_owedTime += dt * Mod::get()->getSettingValue<double>("playback-speed");
+        m_owedTime = std::min(m_owedTime, 0.1); // after a lag spike, do not jump ahead
+        while (m_phase == Phase::Play && m_owedTime >= STEP) {
+            m_owedTime -= STEP;
+            if (!this->stepOnce(layer, step)) break;
+        }
+    }
+    this->updateLabel(layer);
+}
+
+void Bot::updateLabel(PlayLayer* layer) {
+    if (!m_label) {
+        if (!layer->m_uiLayer) return;
+        auto size = CCDirector::get()->getWinSize();
+        m_label = CCLabelBMFont::create("", "bigFont.fnt");
+        m_label->setAnchorPoint({ 0.f, 0.f });
+        m_label->setPosition({ 5.f, 5.f });
+        m_label->setScale(size.height / 320.f * .3f);
+        m_label->setOpacity(190);
+        m_label->setID("status-label"_spr);
+        layer->m_uiLayer->addChild(m_label, 100);
+    }
+    m_label->setVisible(this->active());
+    if (!this->active()) return;
+
+    std::string text;
+    switch (m_phase) {
+        case Phase::Search:
+            text = fmt::format(
+                "Auto Clear: learning{}\nTry {}   Now {:.1f}%   Best tick {}\n{}",
+                m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_solver.bestTick(), m_summary
+            );
+            break;
+        case Phase::Check: text = fmt::format("Auto Clear: checking the full run {:.0f}%", layer->getCurrentPercent()); break;
+        case Phase::Play: text = "Auto Clear: playing (progress is not saved)"; break;
+        default: text = "Auto Clear: level cleared (progress is not saved)"; break;
+    }
+    m_label->setString(text.c_str());
+}
+
+// Saved as "auto-clear 1" and then the length of each release/hold in turn.
+void Bot::saveRun() {
+    std::string out = "auto-clear 1";
+    uint8_t current = 0;
+    int length = 0;
+    for (auto value : m_solver.best()) {
+        if (value != current) {
+            out += fmt::format(" {}", length);
+            current = value;
+            length = 0;
+        }
+        length++;
+    }
+    out += fmt::format(" {}\n", length);
+    auto res = file::writeString(Mod::get()->getSaveDir() / m_file, out);
+    if (!res) log::error("Could not save the run");
+}
+
+bool Bot::loadRun() {
+    auto res = file::readString(Mod::get()->getSaveDir() / m_file);
+    if (!res) return false;
+    std::istringstream in(res.unwrap());
+    std::string name;
+    int version = 0;
+    if (!(in >> name >> version) || name != "auto-clear" || version != 1) return false;
+    std::vector<uint8_t> run;
+    uint8_t value = 0;
+    for (int length; in >> length; value ^= 1) {
+        if (length < 0 || run.size() + length > static_cast<size_t>(MAX_TICKS)) return false;
+        run.insert(run.end(), length, value);
+    }
+    if (run.empty()) return false;
+    m_solver.loadRun(std::move(run));
+    return true;
+}

@@ -1,0 +1,43 @@
+{
+	"geode": "6.2.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"id": "erroreditzyt.auto-clear",
+	"name": "Auto Clear",
+	"version": "1.0.0",
+	"developer": "erroreditzyt",
+	"description": "Scans a level, learns the clicks and plays it for you. Progress is never saved.",
+	"tags": ["gameplay", "cheat"],
+	"settings": {
+		"toggle-key": {
+			"type": "keybind",
+			"name": "Start / Stop Key",
+			"description": "Starts or stops the bot while you are in a level.",
+			"default": ["F6"],
+			"category": "gameplay"
+		},
+		"playback-speed": {
+			"type": "float",
+			"name": "Playback Speed",
+			"description": "Speed of the final run. At anything but 1 the song will not line up.",
+			"default": 1.0,
+			"min": 0.1,
+			"max": 10.0
+		},
+		"search-power": {
+			"type": "int",
+			"name": "Learning Power",
+			"description": "Milliseconds spent learning each frame. Higher learns faster but looks choppier.",
+			"default": 25,
+			"min": 4,
+			"max": 200
+		},
+		"exact-mode": {
+			"type": "bool",
+			"name": "Exact Mode",
+			"description": "Start every try from 0% instead of using checkpoints. Slower, but helps when a run keeps failing its check.",
+			"default": false
+		}
+	}
+}
