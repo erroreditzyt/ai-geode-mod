@@ -6,10 +6,14 @@
 //  2. After a death, go back a little and change the clicks just before it.
 //  3. If nothing works, go back further and further.
 //  4. When a try gets further, it becomes the new best run.
+//  5. At a hard part it also remembers every different spot (height, speed, ...)
+//     it has been in, and goes on from the ones it has tried least. That way one
+//     bad path cannot trap it.
 #include "LevelMap.hpp"
 
 #include <cstdint>
 #include <random>
+#include <unordered_map>
 #include <vector>
 
 namespace bot {
@@ -58,6 +62,7 @@ public:
     int bestTick() const { return m_bestDeath; }
     int tries() const { return m_tries; }
     int stuckLevel() const { return m_stage; }
+    size_t spotCount() const { return m_spots.size(); }
 
 private:
     enum class Ground { Idle, Hold, Random, React };
@@ -74,6 +79,14 @@ private:
         bool lateHops = false; // UFO: hop as late as possible instead of aiming for the middle
         int meanWait = 40, meanHold = 12;
         bool nudged = false; // use m_script between pivot and the last death
+        int spot = -1;       // go on from this remembered spot; m_script leads to it
+    };
+
+    // A situation the player has been in, and how to get there again.
+    struct Spot {
+        int tick;
+        int run;    // index into m_runs
+        int visits; // how often it was used as a starting point
     };
 
     LevelMap m_map;
@@ -82,6 +95,12 @@ private:
     std::vector<uint8_t> m_script; // the best run with its clicks moved a little
     std::vector<Mode> m_bestModes, m_currentModes;
     std::vector<int> m_checkpoints;
+    std::vector<Spot> m_spots;
+    std::unordered_map<uint64_t, int> m_spotIndex;
+    std::vector<std::vector<uint8_t>> m_runs; // clicks from m_spotBase on
+    int m_spotBase = 0;
+    bool m_foundSpot = false;
+    int m_hardUntil = 0; // stay careful until the run gets past this tick
     Plan m_plan;
     int m_bestDeath = 0;
     int m_tries = 0, m_stage = 0, m_stageTries = 0;
@@ -101,6 +120,10 @@ private:
     void tap(int tick, int length);
     void randomClicks(int tick);
     int nudgeClicks(int from);
+    void remember(View const& view);
+    int pickSpot();
+    void moveSpotBase();
+    void forgetSpots();
     bool react(View const& view);
     bool steer(View const& view);
 };

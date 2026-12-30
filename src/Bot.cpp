@@ -207,6 +207,7 @@ void Bot::start(PlayLayer* layer) {
     m_progressTick = 0;
     m_lastSave = 0.0;
     m_ticksPerStep = 1;
+    m_bestPercent = 0.f;
     if (auto run = readRun(runName(m_key))) {
         // Already checked, so play it right away. If it dies anyway, the bot goes
         // back to learning from that spot.
@@ -411,6 +412,7 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
     }
     if (m_dead) {
         if (m_phase == Phase::Search) {
+            if (m_tick - 1 > m_solver.bestTick()) m_bestPercent = layer->getCurrentPercent();
             m_solver.onDeath(m_tick - 1);
             m_needsRestart = true;
         } else {
@@ -418,6 +420,7 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
             // that worked and go on from there.
             log::info("Replay died at tick {}", m_tick - 1);
             m_solver.onReplayDeath(m_tick - 1);
+            m_bestPercent = layer->getCurrentPercent();
             if (!m_resuming && ++m_failedReplays >= 3) m_exact = true;
             m_resuming = false;
             this->beginPhase(layer, Phase::Search);
@@ -479,8 +482,10 @@ void Bot::updateLabel(PlayLayer* layer) {
     switch (m_phase) {
         case Phase::Search:
             text = fmt::format(
-                "Auto Clear: learning{}\nTry {}   Now {:.1f}%   Best tick {}\n{}",
-                m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_solver.bestTick(), m_summary
+                "Auto Clear: learning{}\nTry {}   Now {:.1f}%   Best {:.2f}%   {}\n{}",
+                m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_bestPercent,
+                m_solver.stuckLevel() ? fmt::format("Hard part, level {} ({} spots)", m_solver.stuckLevel(), m_solver.spotCount()) : "",
+                m_summary
             );
             break;
         case Phase::Check: text = fmt::format("Auto Clear: {} {:.0f}%", m_resuming ? "going back to where it was" : "checking the full run", layer->getCurrentPercent()); break;

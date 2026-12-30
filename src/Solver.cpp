@@ -9,6 +9,7 @@ namespace {
     constexpr int TRIES_PER_STAGE = 130;
     // How far before the death to change things, in ticks (240 = one second).
     constexpr int BACKOFF[] = { 60, 120, 220, 380, 620, 1000, 1600, 2600 };
+    constexpr size_t MAX_SPOTS = 60000;
     constexpr int STAGES = static_cast<int>(std::size(BACKOFF));
 
     // 0..127 with the order spread out: 0, 64, 32, 96, 16 ... so the whole
@@ -49,6 +50,7 @@ void Solver::startTry() {
         return;
     }
 
+    moveSpotBase();
     int const window = std::min(backoff(), m_bestDeath - base);
     int const at = std::clamp(m_bestDeath - 1, 0, static_cast<int>(m_bestModes.size()) - 1);
     bool const flying = isFlying(m_bestModes[at]);
@@ -63,6 +65,22 @@ void Solver::startTry() {
     p.reactAt = real(8.f, 75.f);
     p.meanWait = whole(6, 110);
     p.meanHold = chance(.6f) ? whole(2, 14) : whole(15, 80);
+
+    int const spot = m_stage >= 1 && chance(.95f) ? pickSpot() : -1;
+    if (spot >= 0) {
+        auto& from = m_spots[spot];
+        from.visits++;
+        auto& run = m_runs[from.run];
+        m_script.assign(m_best.begin(), m_best.begin() + m_spotBase);
+        m_script.insert(m_script.end(), run.begin(), run.begin() + (from.tick - m_spotBase));
+        p.spot = spot;
+        p.pivot = from.tick;
+        float g = real(0.f, 1.f);
+        p.ground = g < .3f ? Ground::React : g < .9f ? Ground::Random : g < .95f ? Ground::Hold : Ground::Idle;
+        p.fly = chance(.5f) ? Fly::Steer : Fly::Random;
+        m_plan = p;
+        return;
+    }
 
     bool const sweep = m_stage < 2 && (flying ? n % 3 == 2 : n < 128 && n % 4 != 3);
     if (sweep) {
@@ -121,7 +139,7 @@ bool Solver::wantsCheckpoint(int tick) const {
     // Only while released, so loading it can never disagree about a held button.
     if (static_cast<int>(m_current.size()) != tick) return false;
     for (int i = tick - 3; i < tick; i++) if (m_current[i]) return false;
-    return tick > m_bestDeath || (tick <= m_plan.pivot && tick <= m_bestDeath - backoff());
+    return tick > m_bestDeath || (m_plan.spot < 0 && tick <= m_plan.pivot && tick <= m_bestDeath - backoff());
 }
 
 void Solver::tap(int tick, int length) {
@@ -208,8 +226,11 @@ bool Solver::steer(View const& v) {
 
 bool Solver::decide(View const& v) {
     int const t = v.tick;
+    if (m_stage >= 1 && t % 8 == 0 && t > baseTick() && t >= m_plan.pivot) remember(v);
     bool hold = false;
-    if (t < m_plan.pivot && t < static_cast<int>(m_best.size())) {
+    if (m_plan.spot >= 0 && t < m_plan.pivot) {
+        hold = m_script[t];
+    } else if (t < m_plan.pivot && t < static_cast<int>(m_best.size())) {
         hold = m_best[t];
     } else if (m_plan.nudged && t < static_cast<int>(m_script.size())) {
         hold = m_script[t];
@@ -239,7 +260,64 @@ bool Solver::decide(View const& v) {
     return hold;
 }
 
+// Files the current situation if nothing like it was seen at this moment before.
+void Solver::remember(View const& v) {
+    if (m_spots.size() >= MAX_SPOTS || v.tick < m_bestDeath - backoff()) return;
+    auto part = [](float value, float size) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(value / size)) & 0xFFFF); };
+    uint64_t key = static_cast<uint64_t>(v.tick / 8) & 0xFFFFF;
+    key = key << 14 | (part(v.y, 8.f) & 0x3FFF);
+    key = key << 10 | (part(v.dy, .3f) & 0x3FF);
+    key = key << 3 | static_cast<uint64_t>(v.mode);
+    key = key << 1 | static_cast<uint64_t>(v.upsideDown);
+    key = key << 1 | static_cast<uint64_t>(!m_current.empty() && m_current.back());
+    if (m_spotIndex.emplace(key, static_cast<int>(m_spots.size())).second) {
+        // The clicks are added to m_runs when this try ends.
+        m_spots.push_back({ v.tick, static_cast<int>(m_runs.size()), 0 });
+        m_foundSpot = true;
+    }
+}
+
+// Prefers spots close to the hard part that were not used much yet.
+int Solver::pickSpot() {
+    if (m_spots.empty()) return -1;
+    int best = -1;
+    float bestScore = 0.f;
+    float const distance = real(0.f, 1.f) * 6.f / static_cast<float>(backoff());
+    for (int i = 0; i < 24; i++) {
+        int const at = whole(0, static_cast<int>(m_spots.size()) - 1);
+        auto& spot = m_spots[at];
+        if (spot.tick <= baseTick()) continue;
+        float score = static_cast<float>(spot.visits) + static_cast<float>(std::max(0, m_bestDeath - spot.tick)) * distance;
+        if (best < 0 || score < bestScore) {
+            best = at;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
+void Solver::forgetSpots() {
+    m_spots.clear();
+    m_spotIndex.clear();
+    m_runs.clear();
+    m_spotBase = baseTick();
+    m_foundSpot = false;
+}
+
+// Tries start at the newest checkpoint. Keep the remembered spots in line with it.
+void Solver::moveSpotBase() {
+    int const base = baseTick();
+    if (base == m_spotBase) return;
+    if (base > m_spotBase) return forgetSpots(); // spots on other paths cannot be reached any more
+    for (auto& run : m_runs) run.insert(run.begin(), m_best.begin() + base, m_best.begin() + m_spotBase);
+    m_spotBase = base;
+}
+
 void Solver::onDeath(int tick) {
+    if (m_foundSpot) {
+        m_runs.emplace_back(m_current.begin() + m_spotBase, m_current.end());
+        m_foundSpot = false;
+    }
     bool const better = tick > m_bestDeath;
     // Sometimes take an equally good run, so it does not stay stuck on one path.
     bool const swap = !better && tick >= m_bestDeath - 1 && m_stageTries > 20 && chance(.2f);
@@ -249,12 +327,20 @@ void Solver::onDeath(int tick) {
         m_bestModes = m_currentModes;
         m_bestDeath = tick;
     }
-    if (better) {
+    if (better && (m_stage == 0 || tick > m_hardUntil)) {
         m_stage = 0;
         m_stageTries = 0;
-    } else if (++m_stageTries >= TRIES_PER_STAGE) {
+    } else if (better) {
+        // Only a little further: keep the other paths, this one may be a dead end.
         m_stageTries = 0;
-        m_stage = (m_stage + 1) % STAGES;
+    } else if (++m_stageTries >= (m_stage == 0 ? TRIES_PER_STAGE : TRIES_PER_STAGE * 3)) {
+        m_stageTries = 0;
+        if (m_stage == 0) m_hardUntil = m_bestDeath + 600;
+        m_stage++;
+        if (m_stage >= STAGES) {
+            m_stage = 1;
+            forgetSpots();
+        }
     }
     dropCheckpointsAfter(m_bestDeath - backoff());
 }
@@ -265,6 +351,7 @@ void Solver::onReplayDeath(int tick) {
     m_bestModes.resize(m_best.size(), Mode::Cube);
     m_bestDeath = tick;
     m_stage = m_stageTries = 0;
+    forgetSpots();
 }
 
 }

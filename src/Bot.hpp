@@ -69,6 +69,7 @@ private:
     int m_progressTick = 0;     // how far the saved progress goes
     double m_lastSave = 0.0;
     int m_ticksPerStep = 1;
+    float m_bestPercent = 0.f;
     cocos2d::CCLabelBMFont* m_label = nullptr; // owned by the UI layer
 
     int m_attempts = 0, m_jumps = 0, m_clicks = 0, m_normalPercent = 0, m_practicePercent = 0;
