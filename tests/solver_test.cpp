@@ -9,26 +9,36 @@ using namespace bot;
 
 struct Sim {
     LevelMap const& map; float endX; std::vector<std::pair<float, Mode>> modes;
-    struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; } s;
+    struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; int boost = 0;
+        float y2 = 285, vy2 = 0, dy2 = 0; bool flip2 = true, last2 = false, buffer2 = false; int boost2 = 0; } s;
+    bool dual = false;
+    void swap() { std::swap(s.y, s.y2); std::swap(s.vy, s.vy2); std::swap(s.dy, s.dy2); std::swap(s.flip, s.flip2); std::swap(s.last, s.last2); std::swap(s.buffer, s.buffer2); std::swap(s.boost, s.boost2); }
+    int step(bool hold) {
+        float x = s.x; int a = body(hold);
+        if (!dual || a) return a;
+        s.x = x; swap(); a = body(hold); swap(); return a;
+    }
     static constexpr float DT = 1.f / 240, VX = 311.58f;
     Mode modeAt(float x) { Mode m = Mode::Cube; for (auto& p : modes) if (x >= p.first) m = p.second; return m; }
     // 0 alive, 1 dead, 2 won
-    int step(bool hold) {
+    int body(bool hold) {
         bool press = hold && !s.last; s.last = hold;
         if (press) s.buffer = true; if (!hold) s.buffer = false;
         s.mode = modeAt(s.x); float oldY = s.y; bool fly = isFlying(s.mode);
-        if (!fly && s.mode == Mode::Cube) s.flip = false;
+        if (!dual && !fly && (s.mode == Mode::Cube || s.mode == Mode::Robot)) s.flip = false;
         float g = s.flip ? -1 : 1, top = 300;
         if (s.mode == Mode::Wave) s.vy = hold ? VX : -VX;
-        else if (s.mode == Mode::Ship) s.vy = std::clamp(s.vy + (hold ? 900.f : -900.f) * DT, -400.f, 400.f);
+        else if (s.mode == Mode::Ship) s.vy = std::clamp(s.vy + (hold ? 900.f : -900.f) * g * DT, -400.f, 400.f);
         else if (s.mode == Mode::Ufo) { s.vy = std::max(s.vy - 1800 * DT, -400.f); if (press) s.vy = 370; }
         else if (s.mode == Mode::Swing) { if (press) s.flip = !s.flip; g = s.flip ? -1 : 1; s.vy = std::clamp(s.vy - g * 1100 * DT, -400.f, 400.f); }
+        else if (s.mode == Mode::Robot && s.boost > 0 && hold) { s.boost--; s.vy = 340 * g; }
         else s.vy = std::clamp(s.vy - g * 2900 * DT, -810.f, 810.f);
         s.y += s.vy * DT; s.x += VX * DT;
         bool ground = false;
         auto land = [&](float y) { s.y = y; s.vy = 0; ground = true; };
         if (s.y < 15) land(15);
-        if (s.y > top - 15 && (fly || s.mode == Mode::Ball)) land(top - 15);
+        if (s.y > top - 15 && (fly || dual || s.mode == Mode::Ball || s.mode == Mode::Spider)) land(top - 15);
+        if (!hold) s.boost = 0;
         int res = 0; float r = s.mode == Mode::Wave ? 5 : 15;
         map.forEachIn(s.x - 15, s.x + 15, [&](Thing const& t) {
             if (s.x + r <= t.minX || s.x - r >= t.maxX || s.y + r <= t.minY || s.y - r >= t.maxY) return;
@@ -41,16 +51,21 @@ struct Sim {
         });
         if (ground && s.buffer && !fly) {
             if (s.mode == Mode::Ball) { s.flip = !s.flip; s.buffer = false; }
-            else { s.vy = 610; }
+            else if (s.mode == Mode::Robot) { s.vy = 340 * g; s.boost = 60; s.buffer = false; }
+            else if (s.mode == Mode::Spider) { // jumps straight to the other side
+                s.flip = !s.flip; s.buffer = false; s.y = s.flip ? top - 15 : 15; s.vy = 0;
+                map.forEachIn(s.x - 15, s.x + 15, [&](Thing const& t) { if (t.kind == Kind::Hazard && s.x + 15 > t.minX && s.x - 15 < t.maxX && s.y + 15 > t.minY && s.y - 15 < t.maxY) res = 1; });
+            }
+            else { s.vy = 610 * g; }
         }
         s.dy = s.y - oldY;
         return res ? res : s.x >= endX ? 2 : 0;
     }
 };
 
-bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0) {
+bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false) {
     map.build(); Solver solver; solver.begin(map, 7);
-    Sim sim{ map, end, modes, {} }; std::vector<Sim::S> saves; int replays = 0; long ticks = 0; bool exact = false;
+    Sim sim{ map, end, modes, {} }; sim.dual = dual; std::vector<Sim::S> saves; int replays = 0; long ticks = 0; bool exact = false;
     while (solver.tries() < limit) {
         if (quitAfter && solver.tries() == quitAfter) {
             // Close the game, open it again and go on from the saved clicks.
@@ -67,7 +82,7 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         solver.startTry(); int res = 0;
         while (!res) {
             if (solver.wantsCheckpoint(t)) { saves.push_back(sim.s); solver.checkpointPlaced(t); }
-            View v; v.tick = t; v.x = sim.s.x; v.y = sim.s.y; v.dx = Sim::VX * Sim::DT; v.dy = sim.s.dy; v.upsideDown = sim.s.flip; v.mode = sim.modeAt(sim.s.x);
+            View v; v.tick = t; v.x = sim.s.x; v.y = sim.s.y; v.dx = Sim::VX * Sim::DT; v.dy = sim.s.dy; v.upsideDown = sim.s.flip; v.mode = v.mode2 = sim.modeAt(sim.s.x); v.dual = dual; v.y2 = sim.s.y2; v.dy2 = sim.s.dy2; v.upsideDown2 = sim.s.flip2;
             res = sim.step(solver.decide(v)); t++; ticks++;
         }
         if (res == 1) { solver.onDeath(t - 1); continue; }
@@ -80,13 +95,13 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
 }
 
 // Tries (nearly) every possible run, to prove a made-up level can be beaten at all.
-int furthest(LevelMap map, float end, std::vector<std::pair<float, Mode>> modes) {
-    map.build(); Sim sim{ map, end, modes, {} }; std::vector<Sim::S> now{ {} };
+int furthest(LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, bool dual = false) {
+    map.build(); Sim sim{ map, end, modes, {} }; sim.dual = dual; std::vector<Sim::S> now{ {} };
     for (int t = 0;; t++) {
-        std::vector<Sim::S> next; std::set<std::tuple<int, int, bool>> seen;
+        std::vector<Sim::S> next; std::set<std::tuple<int, int, bool, int, int>> seen;
         for (auto& s : now) for (bool hold : { false, true }) {
             sim.s = s; int res = sim.step(hold); if (res == 2) return -1;
-            if (!res && seen.insert({ int(sim.s.y * 3), int(sim.s.vy / 8), sim.s.last }).second) next.push_back(sim.s);
+            if (!res && seen.insert({ int(sim.s.y * 3), int(sim.s.vy / 8), sim.s.last, int(sim.s.y2 * 3) * dual, int(sim.s.vy2 / 8) * dual }).second) next.push_back(sim.s);
         }
         if (next.empty()) return t;
         now = std::move(next);
@@ -114,5 +129,14 @@ int main(int argc, char** argv) {
       ok &= run("mixed", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 20000);
       ok &= run("mixed, bad saves", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 40000, true);
       ok &= run("mixed, resumed", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 20000, false, 5); }
+    auto spikes = [&](LevelMap& m, int most) { for (float x = 600; x < 6000; x += r(190, 420)) { int n = 1 + rng() % most; for (int i = 0; i < n; i++) spike(m, x + i * 30); } };
+    { LevelMap m; spikes(m, 3); // the low ceilings only fit a short robot jump
+      for (float x = 6300; x < 8000; x += 420) { spike(m, x); m.add({ Kind::Hazard, x - 60, 95, x + 90, 300 }); }
+      ok &= run("robot", m, 8500, { { 300, Mode::Robot } }, 20000); }
+    { LevelMap m; for (float x = 700; x < 7000; x += r(90, 260)) spike(m, x, rng() % 2 ? 0 : 276); ok &= run("spider", m, 7500, { { 300, Mode::Spider } }, 20000); }
+    { LevelMap m; for (float x = 600; x < 6000; x += r(200, 420)) { spike(m, x); if (rng() % 2) spike(m, x + 30); spike(m, x + r(-25, 45), 276); }
+      if (furthest(m, 6500, {}, true) < 0) ok &= run("dual cube", m, 6500, {}, 20000, false, 0, true); }
+    { LevelMap m; for (float x = 600; x < 6000; x += r(150, 260)) { float h = r(20, 85); m.add({ Kind::Hazard, x, 0, x + 30, h }); m.add({ Kind::Hazard, x, 300 - r(20, 85), x + 30, 300 }); if (rng() % 2) m.add({ Kind::Hazard, x, 140, x + 30, 160 }); }
+      ok &= run("dual ship", m, 6500, { { 300, Mode::Ship } }, 20000, false, 0, true); }
     return ok ? 0 : 1;
 }

@@ -27,6 +27,22 @@ struct View {
     bool upsideDown = false;
     bool mini = false;
     Mode mode = Mode::Cube;
+
+    // The second player in dual sections. Both get the same clicks.
+    bool dual = false;
+    float y2 = 0.f, dy2 = 0.f;
+    bool upsideDown2 = false, mini2 = false;
+    Mode mode2 = Mode::Cube;
+
+    View second() const {
+        View v = *this;
+        v.y = y2;
+        v.dy = dy2;
+        v.upsideDown = upsideDown2;
+        v.mini = mini2;
+        v.mode = mode2;
+        return v;
+    }
 };
 
 class Solver {
@@ -76,6 +92,7 @@ private:
         Fly fly = Fly::Steer;
         float look = 90.f, lead = 20.f, bias = 0.f, reactAt = 30.f;
         bool oddGap = false;
+        bool watchSecond = false; // in dual sections, react to player 2 instead of player 1
         bool lateHops = false; // UFO: hop as late as possible instead of aiming for the middle
         int meanWait = 40, meanHold = 12;
         bool nudged = false; // use m_script between pivot and the last death

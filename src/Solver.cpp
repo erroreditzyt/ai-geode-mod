@@ -61,6 +61,7 @@ void Solver::startTry() {
     p.bias = chance(.4f) ? 0.f : real(-1.f, 1.f);
     p.oddGap = chance(.25f);
     p.lateHops = chance(.7f);
+    p.watchSecond = chance(.5f);
     m_hopMargin = real(0.f, 25.f);
     p.reactAt = real(8.f, 75.f);
     p.meanWait = whole(6, 110);
@@ -224,9 +225,10 @@ bool Solver::steer(View const& v) {
     }
 }
 
-bool Solver::decide(View const& v) {
-    int const t = v.tick;
-    if (m_stage >= 1 && t % 8 == 0 && t > baseTick() && t >= m_plan.pivot) remember(v);
+bool Solver::decide(View const& real) {
+    int const t = real.tick;
+    View const v = real.dual && m_plan.watchSecond ? real.second() : real;
+    if (m_stage >= 1 && t % 8 == 0 && t > baseTick() && t >= m_plan.pivot) remember(real);
     bool hold = false;
     if (m_plan.spot >= 0 && t < m_plan.pivot) {
         hold = m_script[t];
@@ -270,6 +272,11 @@ void Solver::remember(View const& v) {
     key = key << 3 | static_cast<uint64_t>(v.mode);
     key = key << 1 | static_cast<uint64_t>(v.upsideDown);
     key = key << 1 | static_cast<uint64_t>(!m_current.empty() && m_current.back());
+    if (v.dual) {
+        // Mix in player 2, so the same height with a different partner counts as new.
+        uint64_t other = part(v.y2, 8.f) << 32 | part(v.dy2, .3f) << 8 | static_cast<uint64_t>(v.mode2) << 1 | static_cast<uint64_t>(v.upsideDown2);
+        key ^= (other + 1) * 0x9E3779B97F4A7C15ull;
+    }
     if (m_spotIndex.emplace(key, static_cast<int>(m_spots.size())).second) {
         // The clicks are added to m_runs when this try ends.
         m_spots.push_back({ v.tick, static_cast<int>(m_runs.size()), 0 });

@@ -62,8 +62,8 @@ private:
     bool m_twoPlayer = false;
     bool m_wasPractice = false;
     int m_tick = 0, m_failedReplays = 0, m_idleSteps = 0;
-    float m_lastX = 0.f, m_lastY = 0.f;
-    bool m_hasLast = false;
+    float m_lastX = 0.f, m_lastY = 0.f, m_lastY2 = 0.f;
+    bool m_hasLast = false, m_hadSecond = false;
     double m_owedTime = 0.0;
     bool m_resuming = false;    // checking saved progress, so dying is expected
     int m_progressTick = 0;     // how far the saved progress goes

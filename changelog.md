@@ -1,3 +1,7 @@
+# 1.5.0
+- Dual sections: the bot now watches both players
+- Robot, spider and dual are part of the tests
+
 # 1.4.0
 - Macros now line up with other bots: clicks are on whole ticks (240 a second) and use the game's own tick numbers
 - New Macro Offset setting for bots that count one tick differently

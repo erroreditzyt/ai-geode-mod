@@ -336,7 +336,7 @@ void Bot::restart(PlayLayer* layer) {
 
     m_tick = search && !m_exact ? m_solver.baseTick() : 0;
     m_lastFrame = m_tick > 0 ? m_firstFrame + m_tick - 1 : -1;
-    m_dead = m_won = m_hasLast = false;
+    m_dead = m_won = m_hasLast = m_hadSecond = false;
     if (search) m_solver.startTry();
 }
 
@@ -375,11 +375,23 @@ void Bot::onTick(GJBaseGameLayer* layer) {
     view.upsideDown = player->m_isUpsideDown;
     view.mini = player->m_vehicleSize < 1.f;
     view.mode = modeOf(player);
+    if (layer->m_gameState.m_isDualMode && layer->m_player2) {
+        auto second = layer->m_player2;
+        float const y = second->getPosition().y;
+        view.dual = true;
+        view.y2 = y;
+        view.dy2 = m_hadSecond ? y - m_lastY2 : 0.f;
+        view.upsideDown2 = second->m_isUpsideDown;
+        view.mini2 = second->m_vehicleSize < 1.f;
+        view.mode2 = modeOf(second);
+        m_lastY2 = y;
+    }
+    m_hadSecond = view.dual;
 
     auto& best = m_solver.best();
     bool down = false;
     if (m_phase == Phase::Search && m_tick >= m_solver.baseTick()) {
-        if (isFlying(view.mode)) {
+        if (isFlying(view.mode) || (view.dual && isFlying(view.mode2))) {
             view.floorY = layer->getMinPortalY();
             view.ceilY = layer->getMaxPortalY();
             if (view.ceilY - view.floorY < 30.f) {
