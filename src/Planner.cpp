@@ -141,7 +141,7 @@ bool Planner::standsOn(Thing const& t, View const& v) {
 
 bool Planner::knows(View const& v) const { return knowsOne(v) && (!v.dual || knowsOne(v.second())); }
 
-int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out, std::vector<float>* heights) const {
+int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out, std::vector<float>* heights, bool* offRoute) const {
     out.clear();
     int const bodies = view.dual ? 2 : 1;
     View const views[2] = { view, view.dual ? view.second() : view };
@@ -157,6 +157,18 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
     bool const flying = isFlying(view.mode) || (view.dual && isFlying(view.mode2));
     int const step = flying ? std::max(1, style.step) : 1;
     int const horizon = style.horizon / step * step;
+
+    // The gates ahead, and the heights where the level is going on.
+    struct GateAhead { int id; float end; Mode mode; };
+    std::vector<GateAhead> gates;
+    float top = -1e9f, bottom = 1e9f;
+    for (auto& t : around) {
+        if (t.maxX >= view.x && t.kind != Kind::Hazard) { top = std::max(top, t.maxY); bottom = std::min(bottom, t.minY); }
+        if (t.gate < 0 || t.maxX < view.x) continue;
+        auto same = std::find_if(gates.begin(), gates.end(), [&](GateAhead const& g) { return g.id == t.gate; });
+        if (same == gates.end()) gates.push_back({ t.gate, t.maxX, t.toMode });
+        else same->end = std::max(same->end, t.maxX);
+    }
 
     // What the player can touch at every tick, so each path only looks at those.
     std::vector<std::vector<int>> touching(horizon);
@@ -368,9 +380,19 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
                 if (result == 1) continue;
                 s.done = result == 2;
                 s.clicks += press;
+                for (int b = 0; b < bodies; b++) {
+                    if (s.body[b].thrownBy != now[i].body[b].thrownBy) s.used++;
+                    if (s.body[b].passed != now[i].body[b].passed) s.used++;
+                }
+                // Past a gamemode portal without the gamemode: that is not the way.
+                for (auto& gate : gates) {
+                    float const from = view.x + view.dx * static_cast<float>(k), to = from + view.dx * static_cast<float>(step);
+                    float const end = gate.end + 16.f;
+                    if (from < end && to >= end && !s.done && s.body[0].mode != gate.mode && (bodies == 1 || s.body[1].mode != gate.mode)) s.missed++;
+                }
                 s.held = h;
                 s.since = keeps ? std::min(s.since + step, 1000) : step;
-                uint64_t code = s.done ? 1 : 0;
+                uint64_t code = (s.done ? 1 : 0) + static_cast<unsigned>(std::min(s.missed, 3)) * 2u;
                 for (int b = 0; b < bodies; b++) {
                     auto& at = s.body[b];
                     code = code * 1000003u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.y / (style.fine ? .75f : flying ? 3.f : .5f))) + 4096);
@@ -388,6 +410,7 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
         if (next.empty()) break;
         if (size_t const most = flying && !style.fine && style.gap <= 1 ? MOST_STATES : MOST_STATES_ON_GROUND; next.size() > most) {
             std::shuffle(next.begin(), next.end(), rng);
+            if (!gates.empty()) std::stable_partition(next.begin(), next.end(), [](State const& s) { return s.missed == 0; });
             next.resize(most);
         }
         layers.push_back(std::move(next));
@@ -401,8 +424,14 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
     for (int i = 0; i < static_cast<int>(last.size()); i++) {
         auto& s = last[i];
         s.value = -static_cast<float>(s.clicks) * (style.gap > 1 || style.fewClicks ? 1.5f : .4f) - std::abs(s.body[0].dy) * (flying ? .5f : 0.f) + (s.body[0].ground && !flying ? .5f : 0.f) + random(0.f, 6.f) * style.noise;
+        // The right way matters more than an easy way. Orbs, pads and portals are usually part of it,
+        // and far above or below everything else there is no level.
+        s.value -= static_cast<float>(s.missed) * 100.f;
+        s.value += static_cast<float>(std::min(s.used, 4)) * 1.2f;
+        if (top > -1e8f) s.value -= std::clamp(std::max(s.body[0].y - top - 60.f, bottom - 60.f - s.body[0].y) * .1f, 0.f, 20.f);
         if (s.value > last[pick].value) pick = i;
     }
+    if (offRoute) *offRoute = last[pick].missed > 0;
     out.assign(lived, 0);
     if (heights) heights->assign(lived, NOWHERE);
     for (int layer = static_cast<int>(layers.size()) - 1; layer > 0; layer--) {

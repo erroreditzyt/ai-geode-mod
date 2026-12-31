@@ -26,6 +26,7 @@ struct Thing {
     float vx = 0.f, vy = 0.f; // movement per tick, for moving objects
     Effect effect = Effect::Unknown; // of a portal
     Mode toMode = Mode::Cube;
+    int gate = -1; // portals the route has to go through: which group it belongs to
     int type = 0; // which orb or pad it is, they all throw the player differently
     // Its real shape inside that box. With neither of these it fills the box.
     float radius = 0.f;                         // round, like a saw
@@ -100,14 +101,34 @@ struct Gap {
 };
 
 class LevelMap {
+public:
+    struct Gate { float minX, maxX; Mode mode; };
+
+private:
     static constexpr float COLUMN = 60.f;
     std::vector<Thing> m_things;
     std::vector<std::vector<int>> m_columns;
     float m_startX = 0.f;
+    std::vector<Gate> m_gates;
 
     int column(float x) const {
         int last = static_cast<int>(m_columns.size()) - 1;
         return std::clamp(static_cast<int>(std::floor((x - m_startX) / COLUMN)), 0, std::max(last, 0));
+    }
+
+    void findGates() {
+        m_gates.clear();
+        std::vector<Thing*> portals;
+        for (auto& t : m_things) {
+            t.gate = -1;
+            if (t.kind == Kind::Portal && t.effect == Effect::ToMode) portals.push_back(&t);
+        }
+        std::sort(portals.begin(), portals.end(), [](Thing* a, Thing* b) { return a->midX() < b->midX(); });
+        for (auto t : portals) {
+            if (m_gates.empty() || t->midX() > m_gates.back().maxX + 20.f || t->toMode != m_gates.back().mode) m_gates.push_back({ t->minX, t->maxX, t->toMode });
+            m_gates.back().maxX = std::max(m_gates.back().maxX, t->maxX);
+            t->gate = static_cast<int>(m_gates.size()) - 1;
+        }
     }
 
 public:
@@ -122,6 +143,7 @@ public:
     // Call once after the last add().
     void build() {
         m_columns.clear();
+        findGates();
         if (m_things.empty()) return;
         float end = m_things[0].maxX;
         m_startX = m_things[0].minX;
@@ -136,6 +158,11 @@ public:
             for (int c = column(m_things[i].minX); c <= column(m_things[i].maxX); c++) m_columns[c].push_back(i);
         }
     }
+
+    // Gamemode portals show where the level really goes. Portals at the same place
+    // are one gate: going through any of them is enough.
+    std::vector<Gate> const& gates() const { return m_gates; }
+    void dropGate(int gate) { for (auto& t : m_things) if (t.gate == gate) t.gate = -1; }
 
     // Calls func(thing) for everything touching [fromX, toX]. May repeat a thing.
     template <class Func>

@@ -1,3 +1,8 @@
+# 1.12.0
+- Knows which way to go: flying past a gamemode portal counts as the wrong way, however long it survives there
+- Prefers orbs, pads and portals, and stays near the level instead of flying off above or below it
+- If a portal turns out to be only for show, it stops asking for it after a while
+
 # 1.11.0
 - Calmer clicks: new Target CPS setting. It only clicks faster where it finds no other way
 - Shows the highest CPS of the run when it finds one

@@ -55,6 +55,8 @@ void Solver::startTry() {
     m_fromStart = m_startTick == 0;
     m_onBest = true;
     m_drifted = false;
+    m_nextGate = -1;
+    m_lost = -1;
     m_current.assign(m_best.begin(), m_best.begin() + std::min<size_t>(baseTick(), m_best.size()));
     m_currentModes.assign(m_bestModes.begin(), m_bestModes.begin() + std::min<size_t>(baseTick(), m_bestModes.size()));
     m_holdUntil = m_waitUntil = 0;
@@ -186,7 +188,7 @@ int Solver::nudgeClicks(int from) {
 }
 
 bool Solver::wantsCheckpoint(int tick) const {
-    if (tick < 5 || tick - baseTick() < CHECKPOINT_GAP) return false;
+    if (tick < 5 || m_lost >= 0 || tick - baseTick() < CHECKPOINT_GAP) return false;
     // Only while released, so loading it can never disagree about a held button.
     if (static_cast<int>(m_current.size()) != tick) return false;
     for (int i = tick - 3; i < tick; i++) if (m_current[i]) return false;
@@ -308,6 +310,22 @@ bool Solver::steer(View const& v) {
     }
 }
 
+// Flying past a gamemode portal means it is somewhere it should not be, however
+// long it lives there.
+void Solver::checkRoute(View const& v) {
+    auto& gates = m_map.gates();
+    if (m_nextGate < 0) {
+        m_nextGate = 0;
+        while (m_nextGate < static_cast<int>(gates.size()) && gates[m_nextGate].maxX + 16.f < v.x) m_nextGate++;
+    }
+    if (m_nextGate >= static_cast<int>(gates.size()) || v.dx <= 0.f || v.x < gates[m_nextGate].maxX + 16.f) return;
+    int const gate = m_nextGate++;
+    bool const ignored = gate < static_cast<int>(m_gateOff.size()) && m_gateOff[gate];
+    if (ignored || v.mode == gates[gate].mode || (v.dual && v.mode2 == gates[gate].mode) || m_lost >= 0) return;
+    m_lost = v.tick;
+    if (m_lostGate != gate) { m_lostGate = gate; m_lostTries = 0; }
+}
+
 // Still alive while touching something that should have killed it? Then it is
 // smaller than it looks (or harmless), and the planner should know.
 void Solver::trustGame(View const& v) {
@@ -347,6 +365,7 @@ void Solver::watch(View const& v, bool lastHold) {
         }
     };
     trustGame(v);
+    checkRoute(v);
     m_map.forEachIn(v.x - 15.f, v.x + 15.f, look);
     if (m_lookup) for (auto& t : m_moving) look(t);
     m_planner.watch(v, lastHold, touching, slopes);
@@ -553,9 +572,11 @@ bool Solver::think(View const& v, bool& hold) {
         }
         bool const last = !m_current.empty() && m_current.back();
         int const held = heldFor(v.tick);
-        int lived = m_planner.plan(v, last, held, around, m_plan.style, m_rng, m_idea, &m_expected);
+        bool off = false, otherOff = false; // does it miss a portal it has to take?
+        int lived = m_planner.plan(v, last, held, around, m_plan.style, m_rng, m_idea, &m_expected, &off);
         auto whole = [](int ticks, Planner::Style const& style) { return ticks >= style.horizon / std::max(style.step, 1) * style.step - style.step; };
         bool through = whole(lived, m_plan.style) || (!isFlying(v.mode) && lived >= m_plan.style.horizon - 2);
+        through = through && !off;
         if (!through) {
             // Too careful to fit through? Look again with no room to spare.
             auto tight = m_plan.style;
@@ -564,8 +585,8 @@ bool Solver::think(View const& v, bool& hold) {
             tight.step = chance(.5f) ? 1 : std::max(1, tight.step / 2);
             std::vector<uint8_t> other;
             std::vector<float> otherWay;
-            int more = m_planner.plan(v, last, held, around, tight, m_rng, other, &otherWay);
-            bool fits = whole(more, tight);
+            int more = m_planner.plan(v, last, held, around, tight, m_rng, other, &otherWay, &otherOff);
+            bool fits = whole(more, tight) && !otherOff;
             if (!fits && tight.gap > 1) {
                 // Still no way: click a bit faster, then as fast as it takes.
                 for (int gap : { (tight.gap * 2 + 2) / 3, (tight.gap + 2) / 3, 2, 1 }) {
@@ -574,12 +595,12 @@ bool Solver::think(View const& v, bool& hold) {
                     tight.gap = gap;
                     std::vector<uint8_t> faster;
                     std::vector<float> fasterWay;
-                    int const reach2 = m_planner.plan(v, last, held, around, tight, m_rng, faster, &fasterWay);
-                    if (reach2 <= more) continue;
+                    int const reach2 = m_planner.plan(v, last, held, around, tight, m_rng, faster, &fasterWay, &otherOff);
+                    if (reach2 < more || (reach2 == more && otherOff)) continue;
                     more = reach2;
                     other = std::move(faster);
                     otherWay = std::move(fasterWay);
-                    if ((fits = whole(more, tight))) break;
+                    if ((fits = whole(more, tight) && !otherOff)) break;
                 }
             }
             if (more > lived || fits) {
@@ -601,6 +622,16 @@ bool Solver::think(View const& v, bool& hold) {
     }
     hold = m_idea[at];
     return true;
+}
+
+// Forgets the spots this try found after it left the route.
+void Solver::dropSpotsAfter(int tick) {
+    int const run = static_cast<int>(m_runs.size());
+    while (!m_spots.empty() && m_spots.back().run == run && m_spots.back().tick > tick) {
+        int const last = static_cast<int>(m_spots.size()) - 1;
+        std::erase_if(m_spotIndex, [&](auto const& entry) { return entry.second == last; });
+        m_spots.pop_back();
+    }
 }
 
 // The checkpoint this try began at is no good, but an older one may well be.
@@ -638,6 +669,23 @@ void Solver::onDeath(int tick) {
         else m_deaths[m_deathCount % m_deaths.size()] = death;
         m_deathCount++;
         if (tick > m_bestDeath) m_trail = m_views;
+    }
+    // Whatever it did after leaving the route does not count.
+    if (m_lost >= 0 && m_lost < tick) {
+        tick = m_lost;
+        // Some portals are only for show. After enough tries, stop asking for it.
+        if (++m_lostTries >= 400) {
+            m_gateOff.resize(m_map.gates().size(), 0);
+            m_gateOff[m_lostGate] = 1;
+            m_map.dropGate(m_lostGate);
+            m_lostTries = 0;
+        }
+        if (static_cast<int>(m_current.size()) > tick + 1) {
+            m_current.resize(tick + 1);
+            m_currentModes.resize(tick + 1);
+            m_currentPath.resize(tick + 1);
+        }
+        if (m_foundSpot) dropSpotsAfter(tick);
     }
     // It died while only copying clicks that worked before, so either the checkpoint
     // is wrong or the run is. Look at it from 0% before wasting more tries on it.
@@ -695,6 +743,7 @@ void Solver::onDeath(int tick) {
     } else {
         countFailure();
     }
+    if (m_lost >= 0) dropCheckpointsAfter(m_lost - 1);
     dropCheckpointsAfter(m_bestDeath - backoff());
     if (better && m_bestDeath > m_proven + PROVE_EVERY) m_checkpoints.clear();
 }
@@ -707,6 +756,7 @@ std::string Solver::report() const {
         static_cast<int>(m_checkpoints.size()), m_stage, m_stageTries, m_hopeless == NEVER ? -1 : m_hopeless, m_proven);
     add("repairs %d guide %d corrected %d spots %d bad checkpoints %d", m_repairs, static_cast<int>(m_guide.size()), m_corrected,
         static_cast<int>(m_spots.size()), static_cast<int>(m_badCheckpoints.size()));
+    add("lost at gate %d (%d tries) of %d", m_lostGate, m_lostTries, static_cast<int>(m_map.gates().size()));
     add("guesses off by %.2f on average (%d)", m_missed, m_guesses);
 
     // Where it dies most.

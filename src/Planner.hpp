@@ -40,7 +40,7 @@ public:
     // Fills `out` with one hold/release per tick. Returns how many ticks it thinks
     // they survive; `horizon` means all of them.
     int plan(View const& view, bool lastHold, int heldFor, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out,
-        std::vector<float>* heights = nullptr) const; // where it expects to be after every tick
+        std::vector<float>* heights = nullptr, bool* offRoute = nullptr) const; // where it expects to be after every tick
     // For the report.
     std::string describe(View const& view) const;
 
@@ -105,6 +105,8 @@ private:
         int from;    // state it came from
         uint8_t hold;
         int clicks;
+        int missed; // gates it flew past
+        int used;   // orbs, pads and portals it used
         int since; // ticks since the last press or release
         float value;
     };

@@ -93,6 +93,7 @@ public:
     int tries() const { return m_tries; }
     // Everything needed to see from the outside why it is stuck.
     std::string report() const;
+    int lostAt() const { return m_lostGate; } // the gamemode portal it keeps missing, -1 = none
     int corrected() const { return m_corrected; } // things that were less dangerous than they looked
     int stuckLevel() const { return m_stage; }
     bool thinking() const { return m_thinking; } // false = it still has to guess here
@@ -156,6 +157,11 @@ private:
     std::vector<float> m_expected; // and where that should lead
     float m_missed = 0.f;  // how far off its guesses are on average
     int m_guesses = 0;
+    int m_nextGate = 0;      // the gamemode portal ahead
+    int m_lost = -1;         // tick where this try left the route, -1 = still on it
+    int m_lostGate = -1, m_lostTries = 0;
+    std::vector<uint8_t> m_gateOff; // gates that turned out not to matter
+    void checkRoute(View const& view);
     bool m_onBest = true;   // this try did exactly the same as the best run so far
     bool m_drifted = false; // the same clicks led somewhere else: the checkpoint loads wrong
     int m_wrongStarts = 0, m_wrongInRow = 0;
@@ -200,6 +206,7 @@ private:
     void repair(int tick);
     void countFailure();
     void dropBadCheckpoint();
+    void dropSpotsAfter(int tick);
     bool think(View const& view, bool& hold);
     bool followGuide(View const& view, bool& hold);
     void dropCheckpointsAfter(int tick);
