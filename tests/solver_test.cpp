@@ -18,7 +18,7 @@ struct Sim {
     LevelMap const& map; float endX; std::vector<std::pair<float, Mode>> modes;
     struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; int boost = 0; int tick = 0;
         float y2 = 285, vy2 = 0, dy2 = 0; bool flip2 = true, last2 = false, buffer2 = false; int boost2 = 0; float riding = 0; int turned = -1; } s; // turned: gamemode from a portal
-    bool dual = false, lag = false, portals = false; // portals: the map can turn gravity around
+    bool dual = false, lag = false, late = false, portals = false; // portals: the map can turn gravity around
     std::vector<Mover> movers;
     void swap() { std::swap(s.y, s.y2); std::swap(s.vy, s.vy2); std::swap(s.dy, s.dy2); std::swap(s.flip, s.flip2); std::swap(s.last, s.last2); std::swap(s.buffer, s.buffer2); std::swap(s.boost, s.boost2); }
     int step(bool hold) {
@@ -31,8 +31,8 @@ struct Sim {
     Mode modeAt(float x) { Mode m = Mode::Cube; for (auto& p : modes) if (x >= p.first) m = p.second; return m; }
     // 0 alive, 1 dead, 2 won
     int body(bool hold) {
-        bool press = hold && !s.last; bool late = s.last; s.last = hold;
-        if (lag && !dual && (s.mode == Mode::Wave || s.mode == Mode::Ship)) hold = late; // a click that works one tick later
+        bool press = hold && !s.last; bool before = s.last; s.last = hold;
+        if ((lag || late) && !dual && (s.mode == Mode::Wave || s.mode == Mode::Ship)) hold = before; // a click that works one tick later
         if (press) s.buffer = true; if (!hold) s.buffer = false;
         s.mode = s.turned >= 0 ? Mode(s.turned) : modeAt(s.x); float oldY = s.y; bool fly = isFlying(s.mode);
         if (!dual && !portals && !fly && (s.mode == Mode::Cube || s.mode == Mode::Robot)) s.flip = false;
@@ -100,6 +100,7 @@ struct Sim {
 
 uint32_t seed = 7; // of the solver
 bool lagging = false;
+float roughness = 1.f; // how wrong bad checkpoints are
 
 bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
     map.build(); Solver solver; solver.begin(map, seed);
@@ -124,8 +125,9 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         else sim.s = saves.empty() ? Sim::S{} : saves.back();
         if (drift && !exact && !saves.empty()) { // a checkpoint that loads slightly wrong, always in the same way
             float const way = base * 7919 % 2 ? 1.f : -1.f;
-            sim.s.y += .3f * way; if (std::abs(sim.s.vy) > 1.f) sim.s.vy += 8.f * way;
+            sim.s.y += .3f * way * roughness; if (std::abs(sim.s.vy) > 1.f) sim.s.vy += 8.f * way;
         }
+        sim.late = drift && !exact && !saves.empty() && roughness > 5.f && base % 4 < 2; // half of them also take clicks one tick late
         solver.startTry(); int res = 0;
         while (!res) {
             if (solver.wantsCheckpoint(t)) { saves.push_back(sim.s); solver.checkpointPlaced(t); }
@@ -135,15 +137,15 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         if (getenv("VERBOSE") && solver.tries() % std::atoi(getenv("VERBOSE")) == 0) std::printf("  try %d base %d died %d best %d stage %d repairs %d\n", solver.tries(), base, t - 1, solver.bestTick(), solver.stuckLevel(), solver.repairs());
         if (getenv("REPORT") && solver.tries() == std::atoi(getenv("REPORT"))) std::puts(solver.report().c_str());
         if (res == 1) { solver.onDeath(t - 1); continue; }
-        solver.onWin(); sim.s = {}; int i = 0; res = 0;
+        solver.onWin(); sim.late = false; sim.s = {}; int i = 0; res = 0;
         while (!res) { res = sim.step(i < (int)solver.best().size() && solver.best()[i]); i++; }
         if (res == 2) {
             auto& best = solver.best(); std::vector<int> presses; for (int k = 1; k < (int)best.size(); k++) if (best[k] && !best[k - 1]) presses.push_back(k);
             int peak = 0; for (size_t a = 0, b = 0; b < presses.size(); b++) { while (presses[b] - presses[a] >= 240) a++; peak = std::max(peak, int(b - a) + 1); }
-            std::printf("PASS %-22s tries=%d ticks=%ld replays=%d clicks=%zu cps=%d\n", name, solver.tries(), ticks, replays + 1, presses.size(), peak); return true; }
+            std::printf("PASS %-23s tries=%d ticks=%ld replays=%d clicks=%zu cps=%d\n", name, solver.tries(), ticks, replays + 1, presses.size(), peak); return true; }
         solver.onReplayDeath(i - 1); saves.clear(); if (++replays >= 3) exact = true;
     }
-    std::printf("FAIL %-22s stuck at tick %d after %d tries\n", name, solver.bestTick(), solver.tries()); return false;
+    std::printf("FAIL %-23s stuck at tick %d after %d tries\n", name, solver.bestTick(), solver.tries()); return false;
 }
 
 // Tries (nearly) every possible run, to prove a made-up level can be beaten at all.
@@ -196,6 +198,13 @@ int main(int argc, char** argv) {
     { LevelMap m; corridor(m, 500, 9000, 75, 24); for (float x = 9400; x < 15000; x += r(170, 420)) { spike(m, x); if (rng() % 2) spike(m, x + 30); } corridor(m, 15500, 22000, 75, 24);
       ok &= run("long mixed, bad saves", m, 22500, { { 300, Mode::Ship }, { 9150, Mode::Cube }, { 15200, Mode::Ship } }, 40000, true); }
     { LevelMap m; corridor(m, 500, 16000, 46, 34); int const end = furthest(m, 16500, { { 300, Mode::Wave } }); if (end >= 0) std::printf("(long wave cannot be beaten past tick %d)\n", end); else ok &= run("long wave, bad saves", m, 16500, { { 300, Mode::Wave } }, 40000, true); }
+    // Very wrong checkpoints, in wide wave and ship tunnels far into a long level.
+    roughness = 7.f;
+    { LevelMap m; corridor(m, 500, 13000, 80, 30); corridor(m, 13000, 16000, 48, 34); if (furthest(m, 16500, { { 300, Mode::Wave } }) < 0) ok &= run("wave, awful saves", m, 16500, { { 300, Mode::Wave } }, 40000, true); }
+    { LevelMap m; corridor(m, 500, 10000, 110, 20); corridor(m, 10000, 13000, 76, 24); ok &= run("ship, awful saves", m, 13500, { { 300, Mode::Ship } }, 40000, true); }
+    { LevelMap m; corridor(m, 500, 9000, 110, 20); for (float x = 9600; x < 13000; x += r(190, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); } // it has to guess at the end
+      ok &= run("late robot, awful saves", m, 13500, { { 300, Mode::Ship }, { 9150, Mode::Robot } }, 40000, true); }
+    roughness = 1.f;
     // Round saws and slopes: as plain boxes these would leave no way through.
     auto saw = [](LevelMap& m, float x, float y, float r) { Thing t{ Kind::Hazard, x - r, y - r, x + r, y + r }; t.radius = r; m.add(t); };
     for (Mode mode : { Mode::Wave, Mode::Ship }) {

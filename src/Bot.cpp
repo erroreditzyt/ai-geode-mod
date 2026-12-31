@@ -346,7 +346,7 @@ void Bot::start(PlayLayer* layer) {
     m_wasPractice = layer->m_isPracticeMode;
     m_twoPlayer = layer->m_levelSettings->m_twoPlayerMode;
     m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
-    m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = m_judgedAt = 0;
+    m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = m_judgedAt = m_shifted = m_lastShift = 0;
     m_putRight = true;
     m_poses.clear();
 
@@ -517,6 +517,16 @@ void Bot::onTick(GJBaseGameLayer* layer) {
     int const frame = static_cast<int>(layer->m_gameState.m_currentProgress) / m_partsPerTick;
     if (frame == m_lastFrame) return; // still the same tick
     m_lastFrame = frame;
+    if (m_tick > 0 && !m_hasLast) {
+        // Just loaded a checkpoint. Is it really the tick it was placed at? One tick
+        // off is enough to put every click of a wave in the wrong place.
+        int const shift = frame - (m_firstFrame + m_tick);
+        if (shift != 0 && std::abs(shift) <= 6 && m_tick + shift > 0) {
+            m_tick += shift;
+            m_lastShift = shift;
+            if (m_shifted++ == 0) log::info("Checkpoints come back {} ticks off, lining up", shift);
+        }
+    }
     if (m_tick == 0) m_firstFrame = frame;
     else if (m_phase == Phase::Check && frame != m_firstFrame + m_tick) log::warn("Tick {} is frame {}", m_tick, frame);
     auto player = layer->m_player1;
@@ -773,7 +783,7 @@ void Bot::copyReport(PlayLayer* layer) {
         "Auto Clear {} report\nlevel {} ({}) length {:.0f} best {:.2f}% phase {}{}\nwrong loads {} failed checks {} parts {} learning power {}\n{}\n{}",
         Mod::get()->getVersion().toVString(), std::string(level->m_levelName), level->m_levelID.value(), layer->m_levelLength, m_bestPercent,
         static_cast<int>(m_phase), m_exact ? " exact" : "", m_wrongLoads, m_failedReplays, m_partsPerTick,
-        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nwrong starts {} put right {}", m_solver.wrongStarts(), m_putRight)
+        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nput right {} shifted {} by {}", m_putRight, m_shifted, m_lastShift)
     );
     (void)file::writeString(Mod::get()->getSaveDir() / "report.txt", text);
     bool const copied = clipboard::write(text);

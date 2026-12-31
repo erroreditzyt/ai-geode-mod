@@ -1,3 +1,10 @@
+# 1.13.0
+- Fixed throwing away good checkpoints because they were compared with an old path, which made it start from 0% again and again
+- Lines up its clicks when a checkpoint comes back at another tick
+- No more guessing at a new speed: it uses what it learned at other speeds, and always knows how a wave moves
+- Only gives up part of a run when it breaks at the same spot twice
+- After fixing a spot it remembers how hard the hardest part was, instead of starting over there
+
 # 1.12.0
 - Knows which way to go: flying past a gamemode portal counts as the wrong way, however long it survives there
 - Prefers orbs, pads and portals, and stays near the level instead of flying off above or below it

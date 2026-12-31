@@ -120,9 +120,32 @@ void Planner::watch(View const& now, bool lastHold, Thing const* const (&touchin
 
 bool Planner::knowsOne(View const& v) const {
     if (!plannable(v.mode)) return false;
-    auto it = m_moves.find(key(v.mode, v.mini, v.dx));
-    if (it == m_moves.end()) return false;
-    return knowsMoves(it->second, v.mode);
+    return movesOf(v.mode, v.mini, v.dx) != nullptr;
+}
+
+Planner::Moves const* Planner::movesOf(Mode mode, bool mini, float dx) const {
+    if (!plannable(mode)) return nullptr;
+    int const wanted = key(mode, mini, dx);
+    auto own = m_moves.find(wanted);
+    if (own != m_moves.end() && knowsMoves(own->second, mode)) return &own->second;
+    if (mode == Mode::Wave) {
+        auto [it, fresh] = m_waves.try_emplace(wanted);
+        if (fresh) {
+            float const speed = std::abs(dx) * (mini ? 2.f : 1.f);
+            it->second.wave[0].add(-speed);
+            it->second.wave[1].add(speed);
+        }
+        if (own != m_moves.end()) it->second.lag = own->second.lag;
+        return &it->second;
+    }
+    Moves const* best = nullptr;
+    int distance = 1 << 30;
+    for (auto& [k, moves] : m_moves) {
+        if (k % 16 != wanted % 16 || !knowsMoves(moves, mode) || std::abs(k - wanted) >= distance) continue;
+        distance = std::abs(k - wanted);
+        best = &moves;
+    }
+    return best;
 }
 
 bool Planner::knowsMoves(Moves const& m, Mode mode) {
@@ -147,9 +170,8 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
     View const views[2] = { view, view.dual ? view.second() : view };
     Moves const* moves[2];
     for (int i = 0; i < 2; i++) {
-        auto it = m_moves.find(key(views[i].mode, views[i].mini, views[i].dx));
-        if (it == m_moves.end()) return 0;
-        moves[i] = &it->second;
+        moves[i] = movesOf(views[i].mode, views[i].mini, views[i].dx);
+        if (!moves[i]) return 0;
     }
     auto either = [](Seen const (&s)[2], bool rising) { return s[rising].count ? s[rising].value : s[!rising].value; };
     auto random = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng); };
@@ -183,9 +205,7 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
 
     // 0 = alive, 1 = dead, 2 = something happens here that it cannot predict
     auto movesFor = [&](Mode mode, bool mini) -> Moves const* {
-        if (!plannable(mode)) return nullptr;
-        auto it = m_moves.find(key(mode, mini, view.dx));
-        return it != m_moves.end() && knowsMoves(it->second, mode) ? &it->second : nullptr;
+        return movesOf(mode, mini, view.dx);
     };
     auto move = [&](Body& b, bool hold, bool press, int k, bool before) {
         auto& m = *b.moves;

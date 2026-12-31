@@ -124,6 +124,9 @@ private:
     static float rise(Thing const& slope) { return (slope.at[1].second - slope.at[0].second) / std::max(slope.at[1].first - slope.at[0].first, 1.f); }
     static int rideKey(Thing const& slope, bool flip) { return (static_cast<int>(std::lround(rise(slope) * 20.f)) * 4 + (slope.slope > 0) * 2 + flip) * 2 + 1; }
     static float usualHeight(Thing const& slope, float size) { return size * std::sqrt(1.f + rise(slope) * rise(slope)); }
+    // What it learned for this gamemode and size. At a new speed, the closest other speed will do at first.
+    Moves const* movesOf(Mode mode, bool mini, float dx) const;
+    mutable std::map<int, Moves> m_waves; // a wave always goes diagonally, nothing to learn there
     static bool knowsMoves(Moves const& m, Mode mode);
     static int throwKey(Thing const& thing) { return thing.type * 2 + (thing.kind == Kind::Pad) + 1; }
     bool knowsOne(View const& view) const;

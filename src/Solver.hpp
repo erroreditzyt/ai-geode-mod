@@ -160,6 +160,9 @@ private:
     int m_nextGate = 0;      // the gamemode portal ahead
     int m_lost = -1;         // tick where this try left the route, -1 = still on it
     int m_lostGate = -1, m_lostTries = 0;
+    int m_doubtTick = -1, m_doubts = 0; // the run died too early from 0%: once can be bad luck
+    int m_unlucky = 0;       // how often it worked again after that
+    int m_wall = 0, m_wallStage = 0; // the hardest spot so far and how far back it was looking there
     std::vector<uint8_t> m_gateOff; // gates that turned out not to matter
     void checkRoute(View const& view);
     bool m_onBest = true;   // this try did exactly the same as the best run so far

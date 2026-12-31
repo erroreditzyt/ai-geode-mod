@@ -407,7 +407,11 @@ bool Solver::decide(View const& real) {
     }
     if (guessed && m_plan.gap > 1 && t > 0 && t <= static_cast<int>(m_current.size()) && hold != (m_current[t - 1] != 0) && heldFor(t) < m_plan.gap) hold = !hold;
     if (m_onBest) {
-        if (t < static_cast<int>(m_bestPath.size()) && m_bestPath[t] != NOWHERE && std::abs(m_bestPath[t] - real.y) > 1.f) m_drifted = true;
+        if (t < static_cast<int>(m_bestPath.size())) {
+            // A start from 0% shows the real path. Only a checkpoint can be off.
+            if (m_fromStart) m_bestPath[t] = real.y;
+            else if (m_bestPath[t] != NOWHERE && std::abs(m_bestPath[t] - real.y) > 1.f) m_drifted = true;
+        }
         if (t >= static_cast<int>(m_best.size()) || (m_best[t] != 0) != hold) m_onBest = false;
     }
     m_current.resize(t + 1, 0);
@@ -512,6 +516,10 @@ void Solver::repair(int tick) {
     if (m_best.size() > m_guide.size() && static_cast<int>(m_best.size()) > tick + 60) {
         m_guide = m_best;
         m_guidePath = m_bestPath;
+    }
+    if (m_bestDeath >= m_wall) {
+        m_wall = m_bestDeath;
+        m_wallStage = std::max(m_wallStage, m_stage);
     }
     m_checkpoints.clear();
     m_best.resize(std::min<size_t>(m_best.size(), tick + 1));
@@ -703,8 +711,24 @@ void Solver::onDeath(int tick) {
             return;
         }
         // From 0% there is no checkpoint to blame, even if this try placed some on the way.
-        if (m_fromStart) return repair(tick);
+        if (m_fromStart) {
+            // The level may not do exactly the same every time. Only believe it when it happens again.
+            m_doubts++;
+            if (m_doubtTick != tick && m_doubts < 4) {
+                m_doubtTick = tick;
+                m_checkpoints.clear();
+                return;
+            }
+            m_doubtTick = -1;
+            m_doubts = 0;
+            return repair(tick);
+        }
         return dropBadCheckpoint();
+    }
+    if (m_fromStart) {
+        if (m_doubts) m_unlucky++;
+        m_doubtTick = -1;
+        m_doubts = 0;
     }
     if (m_fromStart) m_proven = std::max(m_proven, std::min(m_plan.pivot, m_bestDeath));
     if (m_foundSpot) {
@@ -737,6 +761,12 @@ void Solver::onDeath(int tick) {
     if (progress && (m_stage == 0 || tick > m_hardUntil)) {
         m_stage = 0;
         m_stageTries = 0;
+        if (m_wallStage > 0 && tick >= m_wall - 60 && tick <= m_wall + 60) {
+            // Back at the spot that was so hard before the repair: go on from there.
+            m_stage = m_wallStage;
+            m_hardUntil = m_wall + 600;
+            m_wallStage = 0;
+        }
     } else if (progress) {
         // Only a little further: keep the other paths, this one may be a dead end.
         m_stageTries = 0;
@@ -745,7 +775,7 @@ void Solver::onDeath(int tick) {
     }
     if (m_lost >= 0) dropCheckpointsAfter(m_lost - 1);
     dropCheckpointsAfter(m_bestDeath - backoff());
-    if (better && m_bestDeath > m_proven + PROVE_EVERY) m_checkpoints.clear();
+    if (better && m_bestDeath > m_proven + (m_wrongStarts > 8 ? PROVE_EVERY / 4 : PROVE_EVERY)) m_checkpoints.clear();
 }
 
 std::string Solver::report() const {
@@ -756,6 +786,7 @@ std::string Solver::report() const {
         static_cast<int>(m_checkpoints.size()), m_stage, m_stageTries, m_hopeless == NEVER ? -1 : m_hopeless, m_proven);
     add("repairs %d guide %d corrected %d spots %d bad checkpoints %d", m_repairs, static_cast<int>(m_guide.size()), m_corrected,
         static_cast<int>(m_spots.size()), static_cast<int>(m_badCheckpoints.size()));
+    add("wrong starts %d (%d in a row) unlucky %d wall %d/%d thinking %d", m_wrongStarts, m_wrongInRow, m_unlucky, m_wall, m_wallStage, m_thinking);
     add("lost at gate %d (%d tries) of %d", m_lostGate, m_lostTries, static_cast<int>(m_map.gates().size()));
     add("guesses off by %.2f on average (%d)", m_missed, m_guesses);
 
