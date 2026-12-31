@@ -50,6 +50,10 @@ public:
     // Writes the finished run as a .gdr2 macro and opens the folder it is in.
     bool exportMacro(PlayLayer* layer);
 
+    // Copies what is needed to find out why it is stuck.
+    bool hasReport() const { return m_solver.tries() > 0; }
+    void copyReport(PlayLayer* layer);
+
 private:
     Phase m_phase = Phase::Off;
     bot::Solver m_solver;

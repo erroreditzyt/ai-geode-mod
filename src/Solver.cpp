@@ -1,6 +1,8 @@
 #include "Solver.hpp"
 
+#include <cstdio>
 #include <iterator>
+#include <map>
 
 namespace bot {
 
@@ -50,13 +52,15 @@ void Solver::startTry() {
     m_movingTick = -1000;
     m_currentPath.assign(m_bestPath.begin(), m_bestPath.begin() + std::min<size_t>(baseTick(), m_bestPath.size()));
     m_idea.clear();
+    m_expected.clear();
+    m_views.clear();
     m_ideaUntil = 0;
     m_firstIdea = -1;
     m_planner.newTry();
 
     Plan p;
     p.think = true;
-    p.style.horizon = whole(70, 170);
+    p.style.horizon = chance(.2f) ? whole(200, 330) : whole(70, 170); // now and then, look much further
     p.style.step = whole(2, 6);
     p.style.margin = real(0.f, 9.f);
     p.style.noise = real(0.f, 1.f);
@@ -360,6 +364,8 @@ bool Solver::decide(View const& real) {
     m_current.resize(t + 1, 0);
     m_currentModes.resize(t + 1, v.mode);
     m_current[t] = hold;
+    if (m_views.size() >= 480) m_views.erase(m_views.begin(), m_views.begin() + 240);
+    m_views.push_back(real);
     m_currentPath.resize(t + 1, NOWHERE);
     m_currentPath[t] = real.y;
     m_currentModes[t] = v.mode;
@@ -466,6 +472,11 @@ bool Solver::think(View const& v, bool& hold) {
     m_thinking = m_planner.knows(v);
     if (!m_thinking) return false;
     int at = v.tick - m_ideaTick;
+    // How good was the last guess?
+    if (at >= 1 && at <= static_cast<int>(m_expected.size()) && m_expected[at - 1] != NOWHERE) {
+        m_guesses = std::min(m_guesses + 1, 500);
+        m_missed += (std::min(std::abs(m_expected[at - 1] - v.y), 60.f) - m_missed) / static_cast<float>(m_guesses);
+    }
     if (v.tick >= m_ideaUntil || at >= static_cast<int>(m_idea.size())) {
         std::vector<Thing> around;
         float const reach = v.dx * static_cast<float>(m_plan.style.horizon);
@@ -483,7 +494,7 @@ bool Solver::think(View const& v, bool& hold) {
             }
         }
         bool const last = !m_current.empty() && m_current.back();
-        int lived = m_planner.plan(v, last, around, m_plan.style, m_rng, m_idea);
+        int lived = m_planner.plan(v, last, around, m_plan.style, m_rng, m_idea, &m_expected);
         if (lived < m_plan.style.horizon * 3 / 4) {
             // Too careful to fit through? Look again with no room to spare.
             auto tight = m_plan.style;
@@ -492,8 +503,9 @@ bool Solver::think(View const& v, bool& hold) {
             tight.step = chance(.5f) ? 1 : std::max(1, tight.step / 2);
             tight.horizon = std::min(tight.horizon, 100);
             std::vector<uint8_t> other;
-            int const more = m_planner.plan(v, last, around, tight, m_rng, other);
-            if (more > lived || more >= tight.horizon - tight.step) { lived = more; m_idea = std::move(other); }
+            std::vector<float> otherWay;
+            int const more = m_planner.plan(v, last, around, tight, m_rng, other, &otherWay);
+            if (more > lived || more >= tight.horizon - tight.step) { lived = more; m_idea = std::move(other); m_expected = std::move(otherWay); }
         }
         m_ideaTick = v.tick;
         if (m_firstIdea < 0) {
@@ -510,12 +522,45 @@ bool Solver::think(View const& v, bool& hold) {
     return true;
 }
 
+void Solver::countFailure() {
+    // If it can tell that there is no way out from there, it goes back further sooner.
+    if ((m_stageTries += m_firstIdea == 0 ? 6 : 1) < (m_stage == 0 ? TRIES_PER_STAGE : TRIES_PER_STAGE * 3)) return;
+    m_stageTries = 0;
+    if (m_stage == 0) m_hardUntil = m_bestDeath + 600;
+    m_stage++;
+    if (m_stage >= STAGES) {
+        m_stage = 1;
+        m_hopeless = NEVER; // it may have been wrong about that
+        forgetSpots();
+    }
+    dropCheckpointsAfter(m_bestDeath - backoff());
+}
+
 void Solver::onDeath(int tick) {
+    if (!m_views.empty()) {
+        auto& last = m_views.back();
+        Death const death{ tick, last.x, last.y, last.mode, m_plan.think };
+        if (m_deaths.size() < 300) m_deaths.push_back(death);
+        else m_deaths[m_deathCount % m_deaths.size()] = death;
+        m_deathCount++;
+        if (tick > m_bestDeath) m_trail = m_views;
+    }
     // It died while only copying clicks that worked before, so either the checkpoint
     // is wrong or the run is. Look at it from 0% before wasting more tries on it.
     if (tick < m_plan.pivot && tick < m_bestDeath) {
         m_foundSpot = false;
-        if (m_plan.spot >= 0) { m_spots[m_plan.spot].visits += 50; return; }
+        if (m_plan.spot >= 0) {
+            m_spots[m_plan.spot].visits += 50;
+            // Too many paths do not work again: the checkpoint they start from is no good.
+            if (++m_badSpots >= 25) {
+                m_badSpots = 0;
+                if (baseTick() > 0) m_badCheckpoints.push_back(baseTick());
+                m_checkpoints.clear();
+                forgetSpots();
+            }
+            countFailure();
+            return;
+        }
         if (baseTick() > 0) {
             m_badCheckpoints.push_back(baseTick());
             m_checkpoints.clear();
@@ -528,6 +573,7 @@ void Solver::onDeath(int tick) {
         m_runs.emplace_back(m_current.begin() + m_spotBase, m_current.end());
         m_foundSpot = false;
     }
+    if (m_plan.spot >= 0) m_badSpots = 0;
     // The best run may already have got through where it saw no way: then it was wrong.
     if (m_firstIdea == 0 && m_firstDeath + 6 >= m_bestDeath && m_plan.spot < 0 && !m_plan.nudged && m_plan.rejoin == NEVER) m_hopeless = std::min(m_hopeless, m_plan.pivot);
     bool const better = tick > m_bestDeath;
@@ -550,19 +596,67 @@ void Solver::onDeath(int tick) {
     } else if (progress) {
         // Only a little further: keep the other paths, this one may be a dead end.
         m_stageTries = 0;
-        // If it can tell that there is no way out from there, it goes back further sooner.
-    } else if ((m_stageTries += m_firstIdea == 0 ? 6 : 1) >= (m_stage == 0 ? TRIES_PER_STAGE : TRIES_PER_STAGE * 3)) {
-        m_stageTries = 0;
-        if (m_stage == 0) m_hardUntil = m_bestDeath + 600;
-        m_stage++;
-        if (m_stage >= STAGES) {
-            m_stage = 1;
-            m_hopeless = NEVER; // it may have been wrong about that
-            forgetSpots();
-        }
+    } else {
+        countFailure();
     }
     dropCheckpointsAfter(m_bestDeath - backoff());
     if (better && m_bestDeath > m_proven + PROVE_EVERY) m_checkpoints.clear();
+}
+
+std::string Solver::report() const {
+    char text[300];
+    std::string out;
+    auto add = [&]<class... A>(char const* format, A... args) { std::snprintf(text, sizeof(text), format, args...); out += text; out += '\n'; };
+    add("tries %d best %d record %d base %d checkpoints %d stage %d/%d hopeless %d proven %d", m_tries, m_bestDeath, m_record, baseTick(),
+        static_cast<int>(m_checkpoints.size()), m_stage, m_stageTries, m_hopeless == NEVER ? -1 : m_hopeless, m_proven);
+    add("repairs %d guide %d corrected %d spots %d bad checkpoints %d", m_repairs, static_cast<int>(m_guide.size()), m_corrected,
+        static_cast<int>(m_spots.size()), static_cast<int>(m_badCheckpoints.size()));
+    add("guesses off by %.2f on average (%d)", m_missed, m_guesses);
+
+    // Where it dies most.
+    std::map<int, std::pair<int, float>> places;
+    for (auto& d : m_deaths) {
+        auto& place = places[d.tick / 5 * 5];
+        place.first++;
+        place.second = d.y;
+    }
+    std::vector<std::pair<int, int>> most;
+    for (auto& [tick, place] : places) most.push_back({ place.first, tick });
+    std::sort(most.rbegin(), most.rend());
+    out += "deaths (tick x count @ y):";
+    for (size_t i = 0; i < std::min<size_t>(most.size(), 12); i++) {
+        std::snprintf(text, sizeof(text), " %dx%d@%.0f", most[i].second, most[i].first, places[most[i].second].second);
+        out += text;
+    }
+    out += '\n';
+    if (m_trail.empty()) return out;
+
+    auto& end = m_trail.back();
+    out += "learned: " + m_planner.describe(end) + "\n";
+    add("end of best run: tick %d x %.1f y %.2f dx %.4f dy %.4f mode %d mini %d flip %d dual %d y2 %.1f mode2 %d bounds %.0f..%.0f", end.tick, end.x, end.y, end.dx, end.dy,
+        static_cast<int>(end.mode), end.mini, end.upsideDown, end.dual, end.y2, static_cast<int>(end.mode2), end.floorY, end.ceilY);
+    out += "path (x y click):";
+    for (size_t i = m_trail.size() > 160 ? m_trail.size() - 160 : 0; i < m_trail.size(); i += 4) {
+        auto& v = m_trail[i];
+        std::snprintf(text, sizeof(text), " %.0f %.1f %d;", v.x, v.y, v.tick < static_cast<int>(m_best.size()) && m_best[v.tick]);
+        out += text;
+    }
+    out += "\nthings (kind box shape):\n";
+    int shown = 0;
+    auto show = [&](Thing const& t, char const* note) {
+        if (++shown > 70) return;
+        add("%s%d %.1f %.1f %.1f %.1f r%.1f c%d s%d t%d trim%.1f v%.2f,%.2f", note, static_cast<int>(t.kind), t.minX, t.minY, t.maxX, t.maxY, t.radius, t.corners, t.slope, t.type, t.trim, t.vx, t.vy);
+    };
+    float const low = end.y - 200.f, high = end.y + 200.f;
+    std::vector<Thing> shownThings;
+    m_map.forEachIn(end.x - 90.f, end.x + 60.f, [&](Thing const& t) {
+        if (t.maxY < low || t.minY > high) return;
+        for (auto& s : shownThings) if (s.minX == t.minX && s.minY == t.minY && s.maxX == t.maxX) return;
+        shownThings.push_back(t);
+        show(t, "");
+    });
+    for (auto& t : m_moving) if (t.maxX > end.x - 90.f && t.minX < end.x + 60.f && t.maxY > low && t.minY < high) show(t, "moving ");
+    return out;
 }
 
 }

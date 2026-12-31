@@ -25,6 +25,8 @@ F6 does the same as the first button. If the level gets updated, the old saves a
 
 **Get Macro** saves the run as a `.gdr2` file and opens its folder. Play it in the other bot at 240 TPS, in normal mode, with click between steps off. If it dies at the first jumps, change **Macro Offset** in the settings to 1 or -1 and get the macro again.
 
+If it is stuck, pause while it is learning and press **Copy Report**. That copies a text that shows where it dies and what is there.
+
 ## How it works
 
 | Step | What happens |

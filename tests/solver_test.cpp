@@ -18,7 +18,7 @@ struct Sim {
     LevelMap const& map; float endX; std::vector<std::pair<float, Mode>> modes;
     struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; int boost = 0; int tick = 0;
         float y2 = 285, vy2 = 0, dy2 = 0; bool flip2 = true, last2 = false, buffer2 = false; int boost2 = 0; } s;
-    bool dual = false; std::vector<Mover> movers;
+    bool dual = false, lag = false; std::vector<Mover> movers;
     void swap() { std::swap(s.y, s.y2); std::swap(s.vy, s.vy2); std::swap(s.dy, s.dy2); std::swap(s.flip, s.flip2); std::swap(s.last, s.last2); std::swap(s.buffer, s.buffer2); std::swap(s.boost, s.boost2); }
     int step(bool hold) {
         s.tick++;
@@ -30,7 +30,8 @@ struct Sim {
     Mode modeAt(float x) { Mode m = Mode::Cube; for (auto& p : modes) if (x >= p.first) m = p.second; return m; }
     // 0 alive, 1 dead, 2 won
     int body(bool hold) {
-        bool press = hold && !s.last; s.last = hold;
+        bool press = hold && !s.last; bool late = s.last; s.last = hold;
+        if (lag && !dual && (s.mode == Mode::Wave || s.mode == Mode::Ship)) hold = late; // a click that works one tick later
         if (press) s.buffer = true; if (!hold) s.buffer = false;
         s.mode = modeAt(s.x); float oldY = s.y; bool fly = isFlying(s.mode);
         if (!dual && !fly && (s.mode == Mode::Cube || s.mode == Mode::Robot)) s.flip = false;
@@ -75,11 +76,12 @@ struct Sim {
 };
 
 uint32_t seed = 7; // of the solver
+bool lagging = false;
 
 bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
     map.build(); Solver solver; solver.begin(map, seed);
     if (getenv("BOXES")) { LevelMap plain; for (auto t : map.things()) { t.radius = 0; t.corners = t.slope = 0; plain.add(t); } plain.build(); solver.begin(plain, seed); } // how it was before 1.9.0
-    Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.movers = movers; std::vector<Sim::S> saves;
+    Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.lag = lagging; sim.movers = movers; std::vector<Sim::S> saves;
     if (live && !movers.empty()) solver.setLookup([&](View const& v, std::vector<Thing>& out) {
         for (auto& m : movers) if (std::abs(m.thing.minX - v.x) < 420) {
             Thing t = m.at(sim.s.tick); t.vy = t.minY - m.at(sim.s.tick - 6).minY; t.vy /= 6; out.push_back(t);
@@ -108,6 +110,7 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
             res = sim.step(solver.decide(v)); t++; ticks++;
         }
         if (getenv("VERBOSE") && solver.tries() % std::atoi(getenv("VERBOSE")) == 0) std::printf("  try %d base %d died %d best %d stage %d repairs %d\n", solver.tries(), base, t - 1, solver.bestTick(), solver.stuckLevel(), solver.repairs());
+        if (getenv("REPORT") && solver.tries() == std::atoi(getenv("REPORT"))) std::puts(solver.report().c_str());
         if (res == 1) { solver.onDeath(t - 1); continue; }
         solver.onWin(); sim.s = {}; int i = 0; res = 0;
         while (!res) { res = sim.step(i < (int)solver.best().size() && solver.best()[i]); i++; }
@@ -138,7 +141,7 @@ int main(int argc, char** argv) {
     auto corridor = [&](LevelMap& m, float from, float to, float size, float move) {
         float y = 130; for (float x = from; x < to; x += 60) { y = std::clamp(y + r(-move, move), 40.f, 260.f - size);
             m.add({ Kind::Hazard, x, 0, x + 60, y }); m.add({ Kind::Hazard, x, y + size, x + 60, 300 }); } };
-    bool ok = true, live = argc < 3; // a second argument turns off looking at moving objects
+    bool ok = true, live = argc < 3; lagging = getenv("LAG"); // a second argument turns off looking at moving objects
     { LevelMap m; for (float x = 600; x < 9000; x += r(170, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); } ok &= run("cube spikes", m, 9500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 6000; x += 390) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Solid, x + 60, 0, x + 90, 30 }); m.add({ Kind::Solid, x + 165, 0, x + 195, 60 }); } ok &= run("cube platforms", m, 6500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 5000; x += 500) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Orb, x + 85, 40, x + 115, 75 }); } ok &= run("cube orbs", m, 5500, {}, 20000); }

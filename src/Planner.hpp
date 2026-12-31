@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace bot {
@@ -33,7 +34,10 @@ public:
 
     // Fills `out` with one hold/release per tick. Returns how many ticks it thinks
     // they survive; `horizon` means all of them.
-    int plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out) const;
+    int plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out,
+        std::vector<float>* heights = nullptr) const; // where it expects to be after every tick
+    // For the report.
+    std::string describe(View const& view) const;
 
 private:
     // One learned number: an average that needs a few looks before it counts.
@@ -44,6 +48,16 @@ private:
             count = std::min(count + 1, 40);
             value += (v - value) / static_cast<float>(count);
         }
+        // Skips odd ones out, like bumping into something, unless they keep coming.
+        void addUsual(float v) {
+            if (count >= 6 && std::abs(v - value) > std::abs(value) * .4f) {
+                if (++odd < 12) return;
+                count = 0;
+            }
+            odd = 0;
+            add(v);
+        }
+        int odd = 0;
     };
     // Everything is stored as if gravity pulls down.
     struct Moves {
@@ -51,7 +65,9 @@ private:
         Seen jump;             // speed right after a click
         Seen delay;            // ticks between clicking on the ground and moving
         Seen wave[2];          // speed of the wave: released / held
-        float fastestDown = -.5f, fastestUp = .5f;
+        Seen lag;              // ship and wave: 1 = a click only works one tick later
+        float fastestDown = -1e9f, fastestUp = 1e9f; // only known once it stops getting faster
+        int steady = 0;
         struct Throw { Seen speed; bool flips = false; };
         std::map<int, Throw> throws; // what each kind of orb and pad does
     };

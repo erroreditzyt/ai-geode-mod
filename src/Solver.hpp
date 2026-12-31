@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <random>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -76,6 +77,8 @@ public:
     }
     int bestTick() const { return m_bestDeath; }
     int tries() const { return m_tries; }
+    // Everything needed to see from the outside why it is stuck.
+    std::string report() const;
     int corrected() const { return m_corrected; } // things that were less dangerous than they looked
     int stuckLevel() const { return m_stage; }
     bool thinking() const { return m_thinking; } // false = it still has to guess here
@@ -134,6 +137,15 @@ private:
     int m_hardUntil = 0; // stay careful until the run gets past this tick
     Plan m_plan;
     Planner m_planner;
+    std::vector<float> m_expected; // and where that should lead
+    float m_missed = 0.f;  // how far off its guesses are on average
+    int m_guesses = 0;
+    int m_badSpots = 0;    // remembered paths in a row that did not work again
+    struct Death { int tick; float x, y; Mode mode; bool thought; };
+    std::vector<Death> m_deaths; // the last ones
+    size_t m_deathCount = 0;
+    std::vector<View> m_trail;   // the last moments of the best run
+    std::vector<View> m_views;   // and of this try
     std::vector<uint8_t> m_idea; // what the planner wants to click, from m_ideaTick on
     int m_ideaTick = 0, m_ideaUntil = 0;
     bool m_thinking = false;
@@ -164,6 +176,7 @@ private:
 
     int backoff() const;
     void repair(int tick);
+    void countFailure();
     bool think(View const& view, bool& hold);
     bool followGuide(View const& view, bool& hold);
     void dropCheckpointsAfter(int tick);

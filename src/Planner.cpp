@@ -1,10 +1,12 @@
 #include "Planner.hpp"
 
+#include <cstdio>
 #include <unordered_set>
 
 namespace bot {
 
 namespace {
+    constexpr float NOWHERE = -1e9f;
     constexpr size_t MOST_STATES = 90, MOST_STATES_ON_GROUND = 160;
 
     bool plannable(Mode m) { return m != Mode::Robot && m != Mode::Spider; }
@@ -26,8 +28,14 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
     float const up = a.upsideDown ? -1.f : 1.f;
     float const before = a.dy * up, now = b.dy * up, change = now - before;
     if (std::abs(now) > 12.f) return; // teleported
+    // Did a changed click work right away, or does it still do what the last one said?
+    if ((a.mode == Mode::Wave || a.mode == Mode::Ship) && held != m_lastHold && a.upsideDown == b.upsideDown && !touched) {
+        float const sign = a.mode == Mode::Wave ? now : change;
+        if (std::abs(sign) > .002f && std::abs(change) < 12.f) m.lag.add((sign > 0.f) == held ? 0.f : 1.f);
+    }
+    bool const works = m.lag.value > .5f ? m_lastHold : held; // the click that made this move
     if (a.mode == Mode::Wave) {
-        if (std::abs(now) > .2f && (now > 0.f) == held) m.wave[held].add(now);
+        if (std::abs(now) > .2f && (now > 0.f) == works) m.wave[works].add(now);
         return;
     }
     if (a.mode == Mode::Cube && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.y);
@@ -46,7 +54,6 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
         if (stood > 1 && now > .5f && m_heldFor > 0 && m_heldFor <= 3) {
             m.jump.add(now);
             m.delay.add(static_cast<float>(m_heldFor - 1));
-            m.fastestUp = std::max(m.fastestUp, now);
             return;
         }
         if (stood > 0) return;
@@ -58,11 +65,15 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
     }
     if (flipped || std::abs(change) > .4f || std::abs(now) < .001f || std::abs(before) < .001f) return;
     if (std::abs(change) > .0005f) {
-        bool const lifting = a.mode == Mode::Ship && held;
-        if (lifting == (change > 0.f)) (lifting ? m.lift : m.fall)[before > 0.f].add(change);
+        bool const lifting = a.mode == Mode::Ship && works;
+        if (lifting == (change > 0.f)) (lifting ? m.lift : m.fall)[before > 0.f].addUsual(change);
+        m.steady = 0;
+        // Faster than the limit: then that was not the limit.
+        if (now < m.fastestDown - .01f) m.fastestDown = -1e9f;
+        if (now > m.fastestUp + .01f) m.fastestUp = 1e9f;
+    } else if (std::abs(now) > .3f && ++m.steady >= 3) {
+        (now < 0.f ? m.fastestDown : m.fastestUp) = now;
     }
-    m.fastestDown = std::min(m.fastestDown, now);
-    m.fastestUp = std::max(m.fastestUp, now);
 }
 
 void Planner::watch(View const& now, bool lastHold, Thing const* const (&touching)[2]) {
@@ -94,7 +105,7 @@ bool Planner::knowsOne(View const& v) const {
 
 bool Planner::knows(View const& v) const { return knowsOne(v) && (!v.dual || knowsOne(v.second())); }
 
-int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out) const {
+int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out, std::vector<float>* heights) const {
     out.clear();
     int const bodies = view.dual ? 2 : 1;
     View const views[2] = { view, view.dual ? view.second() : view };
@@ -123,9 +134,10 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
     }
 
     // 0 = alive, 1 = dead, 2 = something happens here that it cannot predict
-    auto move = [&](Body& b, int which, bool hold, bool press, int k) {
+    auto move = [&](Body& b, int which, bool hold, bool press, int k, bool before) {
         auto& v = views[which];
         auto& m = *moves[which];
+        if ((v.mode == Mode::Wave || v.mode == Mode::Ship) && m.lag.value > .5f) hold = before;
         float up = b.flip ? -1.f : 1.f;
         float dy = b.dy * up;
         bool click = needsPress(v.mode) ? press && (b.ground || v.mode != Mode::Ball) : hold && b.ground;
@@ -238,7 +250,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                 int result = 0;
                 for (int t = 0; t < step && !result; t++) {
                     for (int b = 0; b < bodies; b++) {
-                        int const r = move(s.body[b], b, h, press && t == 0, k + t);
+                        int const r = move(s.body[b], b, h, press && t == 0, k + t, t == 0 ? s.held : h != 0);
                         if (r == 1) { result = 1; break; }
                         result = std::max(result, r);
                     }
@@ -255,7 +267,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     code = code * 16u + at.flip * 8u + at.ground * 4u + static_cast<unsigned>(at.wait & 3);
                     code = code * 2u + at.thrown;
                 }
-                code = code * 2u + (h && !(view.mode == Mode::Ship || view.mode == Mode::Wave));
+                code = code * 2u + (h && (!(view.mode == Mode::Ship || view.mode == Mode::Wave) || moves[0]->lag.value > .5f));
                 if (seen.insert(code).second) next.push_back(s);
             }
         }
@@ -278,12 +290,27 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
         if (s.value > last[pick].value) pick = i;
     }
     out.assign(lived, 0);
+    if (heights) heights->assign(lived, NOWHERE);
     for (int layer = static_cast<int>(layers.size()) - 1; layer > 0; layer--) {
         auto& s = layers[layer][pick];
         std::fill_n(out.begin() + (layer - 1) * step, step, s.done && layers[layer - 1][s.from].done ? uint8_t(0) : s.hold);
+        if (heights && !s.done) (*heights)[layer * step - 1] = s.body[0].y;
         pick = s.from;
     }
     return lived;
+}
+
+std::string Planner::describe(View const& v) const {
+    auto it = m_moves.find(key(v.mode, v.mini, v.dx));
+    if (it == m_moves.end()) return "nothing learned";
+    auto& m = it->second;
+    char text[400];
+    std::snprintf(text, sizeof(text),
+        "fall %.4f/%.4f (%d/%d) lift %.4f/%.4f (%d/%d) jump %.3f (%d) delay %.2f wave %.3f/%.3f (%d/%d) lag %.2f (%d) limits %.2f..%.2f ground %.1f throws %d",
+        m.fall[0].value, m.fall[1].value, m.fall[0].count, m.fall[1].count, m.lift[0].value, m.lift[1].value, m.lift[0].count, m.lift[1].count,
+        m.jump.value, m.jump.count, m.delay.value, m.wave[0].value, m.wave[1].value, m.wave[0].count, m.wave[1].count,
+        m.lag.value, m.lag.count, m.fastestDown, m.fastestUp, m_ground, static_cast<int>(m.throws.size()));
+    return text;
 }
 
 }

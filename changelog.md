@@ -1,3 +1,10 @@
+# 1.9.1
+- Fixed getting stuck forever at a hard part when remembered paths did not work again
+- Fixed planning falls and climbs that were too slow, mostly in ship, UFO and swing
+- Learns by itself if a click in ship or wave only works one tick later
+- Looks much further ahead now and then, to avoid dead ends
+- New Copy Report button in the pause menu while it is learning, to find out why it is stuck
+
 # 1.9.0
 - Sees real shapes: saws are round, slopes are triangles and turned spikes are tilted. Before, they were all boxes, which closed gaps that are open. Helps most in wave
 - Takes a much finer look in tight spots

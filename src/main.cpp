@@ -159,6 +159,10 @@ class $modify(BotPauseLayer, PauseLayer) {
         );
     }
 
+    void onReport(CCObject*) {
+        if (auto layer = PlayLayer::get()) Bot::get().copyReport(layer);
+    }
+
     void onGetMacro(CCObject*) {
         auto layer = PlayLayer::get();
         bool const saved = layer && Bot::get().exportMacro(layer);
@@ -184,7 +188,9 @@ class $modify(BotPauseLayer, PauseLayer) {
         auto const start = menu_selector(BotPauseLayer::onAutoClear);
         auto const remove = menu_selector(BotPauseLayer::onDeleteRun);
         if (bot.active()) {
-            this->addButton("Stop Bot", "GJ_button_06.png", 0.f, start, "auto-clear-button"_spr);
+            bool const report = bot.hasReport();
+            this->addButton("Stop Bot", "GJ_button_06.png", report ? -50.f : 0.f, start, "auto-clear-button"_spr);
+            if (report) this->addButton("Copy Report", "GJ_button_04.png", 45.f, menu_selector(BotPauseLayer::onReport), "report-button"_spr);
         } else if (layer && bot.hasSavedRun(layer)) {
             this->addButton("Play Saved Run", "GJ_button_01.png", -75.f, start, "auto-clear-button"_spr);
             this->addButton("Get Macro", "GJ_button_02.png", 20.f, menu_selector(BotPauseLayer::onGetMacro), "get-macro-button"_spr);

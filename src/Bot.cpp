@@ -733,6 +733,19 @@ void Bot::saveProgress() {
     if (this->write(progressName(m_key))) m_progressTick = m_solver.bestTick();
 }
 
+void Bot::copyReport(PlayLayer* layer) {
+    auto level = layer->m_level;
+    std::string text = fmt::format(
+        "Auto Clear {} report\nlevel {} ({}) length {:.0f} best {:.2f}% phase {}{}\nwrong loads {} failed checks {} parts {} learning power {}\n{}\n{}",
+        Mod::get()->getVersion().toVString(), std::string(level->m_levelName), level->m_levelID.value(), layer->m_levelLength, m_bestPercent,
+        static_cast<int>(m_phase), m_exact ? " exact" : "", m_wrongLoads, m_failedReplays, m_partsPerTick,
+        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report()
+    );
+    (void)file::writeString(Mod::get()->getSaveDir() / "report.txt", text);
+    bool const copied = clipboard::write(text);
+    Notification::create(copied ? "Report copied, paste it in the chat" : "Could not copy the report", copied ? NotificationIcon::Success : NotificationIcon::Error)->show();
+}
+
 bool Bot::exportMacro(PlayLayer* layer) {
     auto saved = readRun(runName(this->levelKey(layer)));
     if (!saved) return false;
