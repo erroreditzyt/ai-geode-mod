@@ -17,10 +17,15 @@ inline bool isFlying(Mode m) {
 
 enum class Kind { Solid, Hazard, Orb, Pad, Portal };
 
+// What a portal does, as far as it can be planned with.
+enum class Effect { Unknown, FlipOn, FlipOff, FlipSwap, ToMode, ToBig, ToMini };
+
 struct Thing {
     Kind kind;
     float minX, minY, maxX, maxY;
     float vx = 0.f, vy = 0.f; // movement per tick, for moving objects
+    Effect effect = Effect::Unknown; // of a portal
+    Mode toMode = Mode::Cube;
     int type = 0; // which orb or pad it is, they all throw the player differently
     // Its real shape inside that box. With neither of these it fills the box.
     float radius = 0.f;                         // round, like a saw

@@ -87,6 +87,8 @@ private:
     struct Poses { Pose first, second; bool dual; };
     std::vector<Poses> m_poses;
     int m_wrongLoads = 0;
+    bool m_putRight = true; // switched when checkpoints keep failing
+    int m_judgedAt = 0;
     int m_tick = 0, m_failedReplays = 0, m_furthestReplay = 0, m_failedPlays = 0, m_idleSteps = 0;
     float m_lastX = 0.f, m_lastY = 0.f, m_lastY2 = 0.f;
     bool m_hasLast = false, m_hadSecond = false;

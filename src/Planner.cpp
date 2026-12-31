@@ -19,7 +19,7 @@ int Planner::key(Mode mode, bool mini, float dx) {
     return (static_cast<int>(std::lround(std::abs(dx) * 12.f)) * 2 + mini) * 8 + static_cast<int>(mode);
 }
 
-void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, int& stoodFor, int touched) {
+void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, int& stoodFor, int touched, int rideBefore, int rideNow, float above) {
     int const stood = stoodFor;
     // Right after a gravity flip it can stand still for a moment without a floor.
     stoodFor = std::abs(b.dy) < .001f && a.upsideDown == b.upsideDown ? stoodFor + 1 : 0;
@@ -36,6 +36,23 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
     bool const works = m.lag.value > .5f ? m_lastHold : held; // the click that made this move
     if (a.mode == Mode::Wave) {
         if (std::abs(now) > .2f && (now > 0.f) == works) m.wave[works].add(now);
+        return;
+    }
+    // On a slope: sit there, slide off it, or click on it.
+    if (rideBefore || rideNow) {
+        if (touched || a.upsideDown != b.upsideDown) return;
+        if (rideBefore) {
+            auto& ride = m.rides[rideBefore];
+            bool const click = a.mode == Mode::Ship ? false : a.mode == Mode::Cube ? held : pressed;
+            if (rideNow == rideBefore && !click) {
+                ride.above.add(above);
+                ride.speed.add(b.dy);
+            } else if (!rideNow && !click) {
+                ride.launch.add(b.dy);
+            } else if (!rideNow && click && now > .5f) {
+                ride.jump.add(b.dy);
+            }
+        }
         return;
     }
     if (a.mode == Mode::Cube && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.y);
@@ -63,6 +80,7 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
         if (flips(a.mode) ? flipped : !flipped && change > .3f) m.jump.add(a.mode == Mode::Swing ? change : now);
         return;
     }
+    if (flipped && !pressed && std::abs(a.dy) > .3f) m.turn.add(std::clamp(std::abs(b.dy) / std::abs(a.dy), 0.f, 2.f));
     if (flipped || std::abs(change) > .4f || std::abs(now) < .001f || std::abs(before) < .001f) return;
     if (std::abs(change) > .0005f) {
         bool const lifting = a.mode == Mode::Ship && works;
@@ -76,16 +94,24 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
     }
 }
 
-void Planner::watch(View const& now, bool lastHold, Thing const* const (&touching)[2]) {
+void Planner::watch(View const& now, bool lastHold, Thing const* const (&touching)[2], Thing const* const (&slopes)[2]) {
+    int rides[2] = {};
+    float above[2] = {};
+    for (int i = 0; i < 2; i++) if (slopes[i]) {
+        View const v = i ? now.second() : now;
+        rides[i] = rideKey(*slopes[i], v.upsideDown);
+        above[i] = v.y - slopes[i]->surface(v.x);
+    }
     if (m_hasLast && now.tick == m_last.tick + 1 && now.dual == m_last.dual) {
         bool const pressed = lastHold && !m_lastHold;
         m_heldFor = lastHold ? m_heldFor + 1 : 0;
-        watchOne(m_last, now, lastHold, pressed, m_stoodFor[0], m_lastTouched[0]);
-        if (now.dual) watchOne(m_last.second(), now.second(), lastHold, pressed, m_stoodFor[1], m_lastTouched[1]);
+        watchOne(m_last, now, lastHold, pressed, m_stoodFor[0], m_lastTouched[0], m_lastRide[0], rides[0], above[0]);
+        if (now.dual) watchOne(m_last.second(), now.second(), lastHold, pressed, m_stoodFor[1], m_lastTouched[1], m_lastRide[1], rides[1], above[1]);
     } else {
         m_heldFor = 0;
         m_stoodFor[0] = m_stoodFor[1] = 2;
     }
+    for (int i = 0; i < 2; i++) m_lastRide[i] = rides[i];
     for (int i = 0; i < 2; i++) m_lastTouched[i] = touching[i] ? throwKey(*touching[i]) : 0;
     m_lastHold = lastHold;
     m_last = now;
@@ -96,11 +122,21 @@ bool Planner::knowsOne(View const& v) const {
     if (!plannable(v.mode)) return false;
     auto it = m_moves.find(key(v.mode, v.mini, v.dx));
     if (it == m_moves.end()) return false;
-    auto& m = it->second;
-    if (v.mode == Mode::Wave) return m.wave[0].count && m.wave[1].count;
+    return knowsMoves(it->second, v.mode);
+}
+
+bool Planner::knowsMoves(Moves const& m, Mode mode) {
+    if (mode == Mode::Wave) return m.wave[0].count && m.wave[1].count;
     bool const falls = m.fall[0].count + m.fall[1].count >= 4;
-    if (v.mode == Mode::Ship) return falls && m.lift[0].count + m.lift[1].count >= 4;
+    if (mode == Mode::Ship) return falls && m.lift[0].count + m.lift[1].count >= 4;
     return falls && m.jump.count >= 1;
+}
+
+bool Planner::standsOn(Thing const& t, View const& v) {
+    if (!t.slope || t.kind != Kind::Solid || v.mode == Mode::Wave) return false;
+    if (v.x < t.minX - 8.f || v.x > t.maxX + 8.f) return false;
+    float const size = v.mini ? 9.f : 15.f, above = (v.y - t.surface(v.x)) * static_cast<float>(t.slope);
+    return above > size * .7f && above < usualHeight(t, size) + 3.f;
 }
 
 bool Planner::knows(View const& v) const { return knowsOne(v) && (!v.dual || knowsOne(v.second())); }
@@ -134,14 +170,18 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
     }
 
     // 0 = alive, 1 = dead, 2 = something happens here that it cannot predict
-    auto move = [&](Body& b, int which, bool hold, bool press, int k, bool before) {
-        auto& v = views[which];
-        auto& m = *moves[which];
-        if ((v.mode == Mode::Wave || v.mode == Mode::Ship) && m.lag.value > .5f) hold = before;
+    auto movesFor = [&](Mode mode, bool mini) -> Moves const* {
+        if (!plannable(mode)) return nullptr;
+        auto it = m_moves.find(key(mode, mini, view.dx));
+        return it != m_moves.end() && knowsMoves(it->second, mode) ? &it->second : nullptr;
+    };
+    auto move = [&](Body& b, bool hold, bool press, int k, bool before) {
+        auto& m = *b.moves;
+        if ((b.mode == Mode::Wave || b.mode == Mode::Ship) && m.lag.value > .5f) hold = before;
         float up = b.flip ? -1.f : 1.f;
         float dy = b.dy * up;
-        bool click = needsPress(v.mode) ? press && (b.ground || v.mode != Mode::Ball) : hold && b.ground;
-        if (v.mode == Mode::Cube) {
+        bool click = needsPress(b.mode) ? press && (b.ground || b.mode != Mode::Ball) : hold && b.ground;
+        if (b.mode == Mode::Cube) {
             if (b.wait > 0) click = --b.wait == 0;
             else if (click) {
                 b.wait = static_cast<int>(std::lround(m.delay.value));
@@ -154,31 +194,40 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
             b.thrown = false;
             b.wait = 0;
         }
+        Moves::Ride const* ride = nullptr;
+        if (b.ride) {
+            auto it = m.rides.find(b.ride);
+            if (it != m.rides.end()) ride = &it->second;
+        }
         if (thrower) {
             dy = thrower->speed.value;
             if (thrower->flips) b.flip = !b.flip;
         }
-        else if (v.mode == Mode::Wave) dy = m.wave[hold].value;
-        else if (v.mode == Mode::Ship) dy += hold ? either(m.lift, dy > 0.f) : either(m.fall, dy > 0.f);
+        else if (b.mode == Mode::Wave) dy = m.wave[hold].value;
+        else if (b.mode == Mode::Ship) dy += hold ? either(m.lift, dy > 0.f) : either(m.fall, dy > 0.f);
         else if (click) {
-            dy = v.mode == Mode::Swing ? dy + m.jump.value : m.jump.value;
-            if (flips(v.mode)) b.flip = !b.flip; // the speed was learned in the old direction
+            // A jump from a slope is as high as a normal one plus the slope's own speed.
+            if (b.ride && b.mode == Mode::Cube) dy = ride && ride->jump.count ? ride->jump.value * up : m.jump.value + std::max(dy, 0.f);
+            else dy = b.mode == Mode::Swing ? dy + m.jump.value : m.jump.value;
+            if (flips(b.mode)) b.flip = !b.flip; // the speed was learned in the old direction
         } else dy += either(m.fall, dy > 0.f);
-        if (v.mode != Mode::Wave && !thrower) dy = std::clamp(dy, m.fastestDown, std::max(m.fastestUp, m.jump.value));
+        if (b.mode != Mode::Wave && !thrower && !b.ride) dy = std::clamp(dy, m.fastestDown, std::max(m.fastestUp, m.jump.value));
 
         float const oldY = b.y;
+        int const wasOn = b.ride;
         b.dy = dy * up;
         b.y += b.dy;
         b.ground = false;
+        b.ride = 0;
         up = b.flip ? -1.f : 1.f;
-        bool const wave = v.mode == Mode::Wave;
-        float const body = v.mini ? 9.f : 15.f, size = wave ? body / 3.f : body;
+        bool const wave = b.mode == Mode::Wave;
+        float const body = b.mini ? 9.f : 15.f, size = wave ? body / 3.f : body;
         auto land = [&](float y) { b.y = y; b.dy = 0.f; b.ground = true; };
-        if (v.mode == Mode::Cube) {
-            if (m_ground < 1e8f && b.y < m_ground) land(m_ground);
+        if (b.mode == Mode::Cube) {
+            if (m_ground < 1e8f && b.y < m_ground - 15.f + body) land(m_ground - 15.f + body);
         } else {
-            if (b.y < v.floorY + body) land(v.floorY + body);
-            if (b.y > v.ceilY - body) land(v.ceilY - body);
+            if (b.y < b.floor + body) land(b.floor + body);
+            if (b.y > b.ceil - body) land(b.ceil - body);
         }
 
         float const x = view.x + view.dx * static_cast<float>(k + 1), time = static_cast<float>(k + 1);
@@ -186,6 +235,33 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
         for (int i : touching[k]) {
             auto& t = things[i];
             float const mx = t.vx * time, my = t.vy * time;
+            if (t.slope && t.kind == Kind::Solid && !wave) {
+                float const at = x - mx;
+                if (at < t.minX || at > t.maxX) {
+                    // Next to it: only the high side is a wall.
+                    if (t.hits(at, b.y - my, size - 4.f, size - 4.f) && !wasOn) return 1;
+                    continue;
+                }
+                int const which = rideKey(t, b.flip);
+                auto it = m.rides.find(which);
+                float const side = static_cast<float>(t.slope);
+                float const above = it != m.rides.end() && it->second.above.count ? it->second.above.value * side : usualHeight(t, body);
+                float const surface = t.surface(at) + my, height = (b.y - surface) * side;
+                bool const climbing = rise(t) * view.dx * side > 0.f;
+                // Going down it stays on; otherwise it has to touch it.
+                if (height > above + (wasOn == which && !climbing && !isFlying(b.mode) ? 2.f : 0.f)) continue;
+                if ((oldY - surface) * side < above - 14.f) { // far inside
+                    if (t.hits(at, b.y - my, size - 4.f, size - 4.f)) return 1;
+                    continue;
+                }
+                if (b.mode == Mode::Cube && side != up) return 1; // hits its head
+                if (wasOn != which && (b.dy * side > std::abs(rise(t) * view.dx) + .4f)) continue; // jumping off it
+                b.y = surface + above * side;
+                b.dy = it != m.rides.end() && it->second.speed.count ? it->second.speed.value : rise(t) * view.dx;
+                b.ground = side == up || b.mode != Mode::Cube;
+                b.ride = which;
+                continue;
+            }
             float extra = t.kind == Kind::Hazard || (wave && t.kind == Kind::Solid) ? style.margin : 0.f;
             if (!t.hits(x - mx, b.y - my, size + extra * .5f, size + extra)) continue;
             float const low = t.minY + my, high = t.maxY + my;
@@ -193,14 +269,9 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                 case Kind::Hazard: return 1;
                 case Kind::Solid:
                     if (wave) return 1;
-                    if (t.slope && (t.slope > 0) == (up > 0.f || (v.mode != Mode::Cube && oldY > t.midY() + my))) {
-                        float const l = t.surface(x - mx - size), r = t.surface(x - mx + size);
-                        if (t.slope > 0) land(std::max(l, r) + my + size);
-                        else land(std::min(l, r) + my - size);
-                        break;
-                    }
-                    if (oldY - size >= high - 9.f - std::abs(t.vy) && (up > 0.f || v.mode != Mode::Cube)) land(high + size);
-                    else if (oldY + size <= low + 9.f + std::abs(t.vy) && (up < 0.f || v.mode != Mode::Cube)) land(low - size);
+                    if (wasOn && high <= b.y + 2.f && up > 0.f) break; // sliding from a slope onto the next block
+                    if (oldY - size >= high - 9.f - std::abs(t.vy) && (up > 0.f || b.mode != Mode::Cube)) land(high + size);
+                    else if (oldY + size <= low + 9.f + std::abs(t.vy) && (up < 0.f || b.mode != Mode::Cube)) land(low - size);
                     else return 1;
                     break;
                 case Kind::Orb:
@@ -212,15 +283,50 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     b.thrown = true;
                     break;
                 }
-                case Kind::Portal: result = 2; break;
+                case Kind::Portal: {
+                    if (b.passed == i) break;
+                    b.passed = i;
+                    bool const flip = t.effect == Effect::FlipOn ? true : t.effect == Effect::FlipOff ? false : t.effect == Effect::FlipSwap ? !b.flip : b.flip;
+                    if (flip != b.flip) {
+                        b.flip = flip;
+                        b.dy *= m.turn.count ? m.turn.value : .5f;
+                        b.ground = false;
+                    }
+                    Mode const mode = t.effect == Effect::ToMode ? t.toMode : b.mode;
+                    bool const mini = t.effect == Effect::ToMini ? true : t.effect == Effect::ToBig ? false : b.mini;
+                    if (mode != b.mode || mini != b.mini) {
+                        auto next = movesFor(mode, mini);
+                        if (!next) { result = 2; break; } // never played like that yet
+                        if (mode != b.mode) { b.floor = -1e9f; b.ceil = 1e9f; } // these change with the portal
+                        b.mode = mode;
+                        b.mini = mini;
+                        b.moves = next;
+                        b.ground = false;
+                        b.wait = 0;
+                        return result; // the rest of this tick would still use the old numbers
+                    }
+                    if (t.effect == Effect::Unknown) result = 2;
+                    break;
+                }
             }
+        }
+        if (wasOn && !b.ride && !b.ground && !click && !thrower && !isFlying(b.mode)) {
+            auto left = m.rides.find(wasOn);
+            if (left != m.rides.end() && left->second.launch.count) b.dy = left->second.launch.value;
         }
         return result;
     };
 
     std::vector<std::vector<State>> layers(1);
     State first{};
-    for (int i = 0; i < 2; i++) first.body[i] = { views[i].y, views[i].dy, views[i].upsideDown, std::abs(views[i].dy) < .001f && m_stoodFor[i] > 0, 0, -1, false };
+    for (int i = 0; i < 2; i++) {
+        auto& v = views[i];
+        first.body[i] = { v.y, v.dy, v.upsideDown, (std::abs(v.dy) < .001f && m_stoodFor[i] > 0) || m_lastRide[i], 0, -1, false, -1, m_lastRide[i], v.mode, v.mini, moves[i], v.floorY, v.ceilY };
+        // Already inside a portal or on a pad: that one is used up.
+        for (int k = 0; k < static_cast<int>(things.size()); k++) {
+            if (things[k].kind == Kind::Portal && things[k].hits(v.x, v.y, 15.f, 15.f)) first.body[i].passed = k;
+        }
+    }
     first.held = lastHold;
     first.from = -1;
     layers[0].push_back(first);
@@ -250,7 +356,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                 int result = 0;
                 for (int t = 0; t < step && !result; t++) {
                     for (int b = 0; b < bodies; b++) {
-                        int const r = move(s.body[b], b, h, press && t == 0, k + t, t == 0 ? s.held : h != 0);
+                        int const r = move(s.body[b], h, press && t == 0, k + t, t == 0 ? s.held : h != 0);
                         if (r == 1) { result = 1; break; }
                         result = std::max(result, r);
                     }
@@ -266,6 +372,8 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     code = code * 4099u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.dy / (style.fine ? .03f : flying ? .12f : .02f))) + 1024);
                     code = code * 16u + at.flip * 8u + at.ground * 4u + static_cast<unsigned>(at.wait & 3);
                     code = code * 2u + at.thrown;
+                    code = code * 16u + static_cast<unsigned>(at.mode) * 2u + at.mini;
+                    code = code * 2u + (at.ride != 0);
                 }
                 code = code * 2u + (h && (!(view.mode == Mode::Ship || view.mode == Mode::Wave) || moves[0]->lag.value > .5f));
                 if (seen.insert(code).second) next.push_back(s);
@@ -306,10 +414,10 @@ std::string Planner::describe(View const& v) const {
     auto& m = it->second;
     char text[400];
     std::snprintf(text, sizeof(text),
-        "fall %.4f/%.4f (%d/%d) lift %.4f/%.4f (%d/%d) jump %.3f (%d) delay %.2f wave %.3f/%.3f (%d/%d) lag %.2f (%d) limits %.2f..%.2f ground %.1f throws %d",
+        "fall %.4f/%.4f (%d/%d) lift %.4f/%.4f (%d/%d) jump %.3f (%d) delay %.2f wave %.3f/%.3f (%d/%d) lag %.2f (%d) limits %.2f..%.2f ground %.1f throws %d slopes %d turn %.2f",
         m.fall[0].value, m.fall[1].value, m.fall[0].count, m.fall[1].count, m.lift[0].value, m.lift[1].value, m.lift[0].count, m.lift[1].count,
         m.jump.value, m.jump.count, m.delay.value, m.wave[0].value, m.wave[1].value, m.wave[0].count, m.wave[1].count,
-        m.lag.value, m.lag.count, m.fastestDown, m.fastestUp, m_ground, static_cast<int>(m.throws.size()));
+        m.lag.value, m.lag.count, m.fastestDown, m.fastestUp, m_ground, static_cast<int>(m.throws.size()), static_cast<int>(m.rides.size()), m.turn.value);
     return text;
 }
 

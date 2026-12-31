@@ -82,6 +82,7 @@ public:
     int corrected() const { return m_corrected; } // things that were less dangerous than they looked
     int stuckLevel() const { return m_stage; }
     bool thinking() const { return m_thinking; } // false = it still has to guess here
+    int wrongStarts() const { return m_wrongStarts; } // checkpoints that did not work
     int repairs() const { return m_repairs; }
     bool repairing() const { return !m_guide.empty(); }
     size_t spotCount() const { return m_spots.size(); }
@@ -140,6 +141,9 @@ private:
     std::vector<float> m_expected; // and where that should lead
     float m_missed = 0.f;  // how far off its guesses are on average
     int m_guesses = 0;
+    bool m_onBest = true;   // this try did exactly the same as the best run so far
+    bool m_drifted = false; // the same clicks led somewhere else: the checkpoint loads wrong
+    int m_wrongStarts = 0, m_wrongInRow = 0;
     int m_badSpots = 0;    // remembered paths in a row that did not work again
     struct Death { int tick; float x, y; Mode mode; bool thought; };
     std::vector<Death> m_deaths; // the last ones
@@ -158,6 +162,7 @@ private:
     int m_proven = 0;  // the best run was seen working from 0% up to here
     int m_repairs = 0, m_corrected = 0;
     bool m_fromStart = true;
+    int m_startTick = 0; // where this try began
     int m_bestDeath = 0;
     static constexpr int NEVER = 1 << 30;
     int m_hopeless = NEVER; // the planner sees no way out from this tick of the best run on
@@ -177,6 +182,7 @@ private:
     int backoff() const;
     void repair(int tick);
     void countFailure();
+    void dropBadCheckpoint();
     bool think(View const& view, bool& hold);
     bool followGuide(View const& view, bool& hold);
     void dropCheckpointsAfter(int tick);

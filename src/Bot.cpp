@@ -27,6 +27,30 @@ namespace {
         return Mode::Cube;
     }
 
+    // Speed changes have no type of their own.
+    bool isSpeed(int id) { return (id >= 200 && id <= 203) || id == 1334; }
+
+    // What a portal does, for planning past it.
+    void readPortal(GameObjectType type, Thing& thing) {
+        auto to = [&](Mode mode) { thing.effect = Effect::ToMode; thing.toMode = mode; };
+        switch (type) {
+            case GameObjectType::InverseGravityPortal: thing.effect = Effect::FlipOn; break;
+            case GameObjectType::NormalGravityPortal: thing.effect = Effect::FlipOff; break;
+            case GameObjectType::GravityTogglePortal: thing.effect = Effect::FlipSwap; break;
+            case GameObjectType::RegularSizePortal: thing.effect = Effect::ToBig; break;
+            case GameObjectType::MiniSizePortal: thing.effect = Effect::ToMini; break;
+            case GameObjectType::ShipPortal: to(Mode::Ship); break;
+            case GameObjectType::CubePortal: to(Mode::Cube); break;
+            case GameObjectType::BallPortal: to(Mode::Ball); break;
+            case GameObjectType::UfoPortal: to(Mode::Ufo); break;
+            case GameObjectType::WavePortal: to(Mode::Wave); break;
+            case GameObjectType::RobotPortal: to(Mode::Robot); break;
+            case GameObjectType::SpiderPortal: to(Mode::Spider); break;
+            case GameObjectType::SwingPortal: to(Mode::Swing); break;
+            default: break;
+        }
+    }
+
     std::optional<Kind> kindOf(GameObjectType type) {
         switch (type) {
             case GameObjectType::Solid:
@@ -167,6 +191,7 @@ LevelMap Bot::scan(PlayLayer* layer) {
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
         if (!obj || obj->m_isNoTouch) continue;
         auto kind = kindOf(obj->m_objectType);
+        if (isSpeed(obj->m_objectID)) kind = Kind::Portal;
         if (!kind || (*kind == Kind::Solid && obj->m_isPassable)) continue;
 
         auto pos = obj->getPosition();
@@ -178,6 +203,7 @@ LevelMap Bot::scan(PlayLayer* layer) {
         Thing thing{ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY() };
         thing.type = static_cast<int>(obj->m_objectType);
         this->readShape(obj, thing);
+        if (*kind == Kind::Portal && !isSpeed(obj->m_objectID)) readPortal(obj->m_objectType, thing);
         counts[static_cast<int>(*kind)]++;
         if (obj->m_groupCount > 0) {
             float const x = static_cast<float>(obj->m_positionX), y = static_cast<float>(obj->m_positionY);
@@ -320,7 +346,8 @@ void Bot::start(PlayLayer* layer) {
     m_wasPractice = layer->m_isPracticeMode;
     m_twoPlayer = layer->m_levelSettings->m_twoPlayerMode;
     m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
-    m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = 0;
+    m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = m_judgedAt = 0;
+    m_putRight = true;
     m_poses.clear();
 
     this->levelKey(layer);
@@ -446,7 +473,12 @@ void Bot::restart(PlayLayer* layer) {
     m_internal = false;
 
     m_poses.resize(std::min(m_poses.size(), m_solver.checkpointCount()));
-    if (search && !m_exact && !m_poses.empty() && m_poses.size() == m_solver.checkpointCount()) {
+    // If checkpoints keep failing, find out whether they work better the other way.
+    if (m_solver.wrongStarts() >= m_judgedAt + 6) {
+        m_judgedAt = m_solver.wrongStarts();
+        m_putRight = !m_putRight;
+    }
+    if (search && !m_exact && m_putRight && !m_poses.empty() && m_poses.size() == m_solver.checkpointCount()) {
         auto& pose = m_poses.back();
         bool off = pose.first.apply(layer->m_player1);
         if (pose.dual && layer->m_player2 && pose.second.apply(layer->m_player2)) off = true;
@@ -739,7 +771,7 @@ void Bot::copyReport(PlayLayer* layer) {
         "Auto Clear {} report\nlevel {} ({}) length {:.0f} best {:.2f}% phase {}{}\nwrong loads {} failed checks {} parts {} learning power {}\n{}\n{}",
         Mod::get()->getVersion().toVString(), std::string(level->m_levelName), level->m_levelID.value(), layer->m_levelLength, m_bestPercent,
         static_cast<int>(m_phase), m_exact ? " exact" : "", m_wrongLoads, m_failedReplays, m_partsPerTick,
-        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report()
+        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nwrong starts {} put right {}", m_solver.wrongStarts(), m_putRight)
     );
     (void)file::writeString(Mod::get()->getSaveDir() / "report.txt", text);
     bool const copied = clipboard::write(text);

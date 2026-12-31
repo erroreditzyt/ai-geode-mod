@@ -43,7 +43,10 @@ void Solver::dropCheckpointsAfter(int tick) {
 
 void Solver::startTry() {
     m_tries++;
-    m_fromStart = baseTick() == 0;
+    m_startTick = baseTick();
+    m_fromStart = m_startTick == 0;
+    m_onBest = true;
+    m_drifted = false;
     m_current.assign(m_best.begin(), m_best.begin() + std::min<size_t>(baseTick(), m_best.size()));
     m_currentModes.assign(m_bestModes.begin(), m_bestModes.begin() + std::min<size_t>(baseTick(), m_bestModes.size()));
     m_holdUntil = m_waitUntil = 0;
@@ -179,8 +182,8 @@ bool Solver::wantsCheckpoint(int tick) const {
     for (int bad : m_badCheckpoints) if (std::abs(bad - tick) < 12) return false;
     if (tick > m_bestDeath) return true;
     // On the way back from 0% only a few far ones are needed.
-    if (tick < m_bestDeath - BACKOFF[4] && tick - baseTick() < CHECKPOINT_GAP * 6) return false;
-    return m_plan.spot < 0 && tick <= m_plan.pivot && tick <= m_bestDeath - backoff();
+    if (tick < m_bestDeath - BACKOFF[4] && tick - baseTick() < CHECKPOINT_GAP * 4) return false;
+    return m_onBest && !m_drifted && tick <= m_bestDeath - backoff();
 }
 
 void Solver::tap(int tick, int length) {
@@ -314,7 +317,16 @@ void Solver::trustGame(View const& v) {
 void Solver::watch(View const& v, bool lastHold) {
     Thing found[2];
     Thing const* touching[2] = {};
+    Thing slope[2];
+    Thing const* slopes[2] = {};
     auto look = [&](Thing const& t) {
+        if (t.slope) for (int i = 0; i < (v.dual ? 2 : 1); i++) {
+            if (!Planner::standsOn(t, i ? v.second() : v)) continue;
+            // At the seam of two slopes, take the one under the player's middle.
+            if (slopes[i] && (v.x < t.minX || v.x > t.maxX)) continue;
+            slope[i] = t;
+            slopes[i] = &slope[i];
+        }
         if (t.kind != Kind::Orb && t.kind != Kind::Pad) return;
         for (int i = 0; i < (v.dual ? 2 : 1); i++) {
             float const size = (i ? v.mini2 : v.mini) ? 9.f : 15.f, y = i ? v.y2 : v.y;
@@ -326,7 +338,7 @@ void Solver::watch(View const& v, bool lastHold) {
     trustGame(v);
     m_map.forEachIn(v.x - 15.f, v.x + 15.f, look);
     if (m_lookup) for (auto& t : m_moving) look(t);
-    m_planner.watch(v, lastHold, touching);
+    m_planner.watch(v, lastHold, touching, slopes);
 }
 
 bool Solver::decide(View const& real) {
@@ -360,6 +372,10 @@ bool Solver::decide(View const& real) {
             case Ground::Hold: hold = true; break;
             case Ground::Idle: break;
         }
+    }
+    if (m_onBest) {
+        if (t < static_cast<int>(m_bestPath.size()) && m_bestPath[t] != NOWHERE && std::abs(m_bestPath[t] - real.y) > 1.f) m_drifted = true;
+        if (t >= static_cast<int>(m_best.size()) || (m_best[t] != 0) != hold) m_onBest = false;
     }
     m_current.resize(t + 1, 0);
     m_currentModes.resize(t + 1, v.mode);
@@ -425,7 +441,35 @@ void Solver::forgetSpots() {
 void Solver::moveSpotBase() {
     int const base = baseTick();
     if (base == m_spotBase) return;
-    if (base > m_spotBase) return forgetSpots(); // spots on other paths cannot be reached any more
+    if (base > m_spotBase) {
+        // Spots on other paths cannot be reached from here any more. Keep the rest.
+        int const cut = base - m_spotBase;
+        std::vector<int> moved(m_runs.size(), -1);
+        std::vector<std::vector<uint8_t>> runs;
+        for (size_t i = 0; i < m_runs.size(); i++) {
+            auto& run = m_runs[i];
+            if (static_cast<int>(run.size()) <= cut || !std::equal(run.begin(), run.begin() + cut, m_best.begin() + m_spotBase)) continue;
+            moved[i] = static_cast<int>(runs.size());
+            runs.emplace_back(run.begin() + cut, run.end());
+        }
+        std::vector<Spot> spots;
+        std::vector<int> index(m_spots.size(), -1);
+        for (size_t i = 0; i < m_spots.size(); i++) {
+            auto spot = m_spots[i];
+            if (spot.tick <= base || moved[spot.run] < 0) continue;
+            spot.run = moved[spot.run];
+            index[i] = static_cast<int>(spots.size());
+            spots.push_back(spot);
+        }
+        for (auto it = m_spotIndex.begin(); it != m_spotIndex.end();) {
+            it->second = index[it->second];
+            it = it->second < 0 ? m_spotIndex.erase(it) : std::next(it);
+        }
+        m_spots = std::move(spots);
+        m_runs = std::move(runs);
+        m_spotBase = base;
+        return;
+    }
     for (auto& run : m_runs) run.insert(run.begin(), m_best.begin() + base, m_best.begin() + m_spotBase);
     m_spotBase = base;
 }
@@ -495,31 +539,50 @@ bool Solver::think(View const& v, bool& hold) {
         }
         bool const last = !m_current.empty() && m_current.back();
         int lived = m_planner.plan(v, last, around, m_plan.style, m_rng, m_idea, &m_expected);
-        if (lived < m_plan.style.horizon * 3 / 4) {
+        auto whole = [](int ticks, Planner::Style const& style) { return ticks >= style.horizon / std::max(style.step, 1) * style.step - style.step; };
+        bool through = whole(lived, m_plan.style) || (!isFlying(v.mode) && lived >= m_plan.style.horizon - 2);
+        if (!through) {
             // Too careful to fit through? Look again with no room to spare.
             auto tight = m_plan.style;
             tight.margin = 0.f;
             tight.fine = true;
             tight.step = chance(.5f) ? 1 : std::max(1, tight.step / 2);
-            tight.horizon = std::min(tight.horizon, 100);
             std::vector<uint8_t> other;
             std::vector<float> otherWay;
             int const more = m_planner.plan(v, last, around, tight, m_rng, other, &otherWay);
-            if (more > lived || more >= tight.horizon - tight.step) { lived = more; m_idea = std::move(other); m_expected = std::move(otherWay); }
+            bool const fits = whole(more, tight);
+            if (more > lived || fits) {
+                through = through || fits;
+                lived = more;
+                m_idea = std::move(other);
+                m_expected = std::move(otherWay);
+            }
         }
         m_ideaTick = v.tick;
         if (m_firstIdea < 0) {
-            m_firstIdea = lived >= std::min(m_plan.style.horizon, 100) * 3 / 4;
+            m_firstIdea = through;
             m_firstDeath = v.tick + lived;
         }
         // No way out even after a close look: play it to the end instead of thinking about it at every tick.
-        bool const doomed = lived < std::min(m_plan.style.horizon, 100) * 3 / 4;
-        m_ideaUntil = v.tick + (doomed ? std::max(4, lived - 4) : std::clamp(lived / 3, 1, isFlying(v.mode) ? 12 : 24));
+        m_ideaUntil = v.tick + (!through ? std::max(4, lived - 4) : std::clamp(lived / 3, 1, isFlying(v.mode) ? 12 : 24));
         if (lived == 0) { m_ideaUntil = v.tick + 4; return false; }
         at = 0;
     }
     hold = m_idea[at];
     return true;
+}
+
+// The checkpoint this try began at is no good, but an older one may well be.
+void Solver::dropBadCheckpoint() {
+    m_wrongStarts++;
+    if (m_badCheckpoints.size() > 40) m_badCheckpoints.clear();
+    m_badCheckpoints.push_back(m_startTick);
+    dropCheckpointsAfter(m_startTick - 1);
+    // Several in a row: then the run itself may be wrong. Only a start from 0% can tell.
+    if (++m_wrongInRow >= 3) {
+        m_wrongInRow = 0;
+        m_checkpoints.clear();
+    }
 }
 
 void Solver::countFailure() {
@@ -554,19 +617,15 @@ void Solver::onDeath(int tick) {
             // Too many paths do not work again: the checkpoint they start from is no good.
             if (++m_badSpots >= 25) {
                 m_badSpots = 0;
-                if (baseTick() > 0) m_badCheckpoints.push_back(baseTick());
-                m_checkpoints.clear();
+                if (baseTick() > 0) dropBadCheckpoint();
                 forgetSpots();
             }
             countFailure();
             return;
         }
-        if (baseTick() > 0) {
-            m_badCheckpoints.push_back(baseTick());
-            m_checkpoints.clear();
-            return;
-        }
-        return repair(tick);
+        // From 0% there is no checkpoint to blame, even if this try placed some on the way.
+        if (m_fromStart) return repair(tick);
+        return dropBadCheckpoint();
     }
     if (m_fromStart) m_proven = std::max(m_proven, std::min(m_plan.pivot, m_bestDeath));
     if (m_foundSpot) {
@@ -574,8 +633,14 @@ void Solver::onDeath(int tick) {
         m_foundSpot = false;
     }
     if (m_plan.spot >= 0) m_badSpots = 0;
+    // It lived, but on a different path than the real one. What it finds from there is worth little.
+    if (m_drifted && !m_fromStart && baseTick() > 0 && tick <= m_bestDeath) {
+        m_foundSpot = false;
+        return dropBadCheckpoint();
+    }
+    if (!m_fromStart) m_wrongInRow = 0;
     // The best run may already have got through where it saw no way: then it was wrong.
-    if (m_firstIdea == 0 && m_firstDeath + 6 >= m_bestDeath && m_plan.spot < 0 && !m_plan.nudged && m_plan.rejoin == NEVER) m_hopeless = std::min(m_hopeless, m_plan.pivot);
+    if (m_firstIdea == 0 && m_firstDeath + 24 >= m_bestDeath && m_plan.spot < 0 && !m_plan.nudged && m_plan.rejoin == NEVER) m_hopeless = std::min(m_hopeless, m_plan.pivot);
     bool const better = tick > m_bestDeath;
     bool const progress = tick > m_record;
     m_record = std::max(m_record, tick);

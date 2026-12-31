@@ -29,7 +29,10 @@ public:
     void newTry() { m_hasLast = false; }
     // Learns from what the last click did.
     // `touching` is the orb or pad each player is at right now, if any.
-    void watch(View const& now, bool lastHold, Thing const* const (&touching)[2]);
+    // `slopes` is the slope it is on, the same way.
+    void watch(View const& now, bool lastHold, Thing const* const (&touching)[2], Thing const* const (&slopes)[2]);
+    // The slope from this list the player stands on (or hangs under), if any.
+    static bool standsOn(Thing const& slope, View const& view);
     bool knows(View const& view) const;
 
     // Fills `out` with one hold/release per tick. Returns how many ticks it thinks
@@ -70,6 +73,15 @@ private:
         int steady = 0;
         struct Throw { Seen speed; bool flips = false; };
         std::map<int, Throw> throws; // what each kind of orb and pad does
+        // Slopes work differently for every gamemode and steepness.
+        struct Ride {
+            Seen above;  // height of the player's middle over the surface
+            Seen speed;  // while on it
+            Seen launch; // right after leaving it
+            Seen jump;   // clicking on it
+        };
+        std::map<int, Ride> rides;
+        Seen turn; // how much speed is left after a gravity portal
     };
     struct Body {
         float y, dy;
@@ -77,6 +89,12 @@ private:
         int wait; // ticks until the click does something, 0 = nothing waiting
         int thrownBy; // orb or pad that was just used, -1 = none
         bool thrown;  // it takes effect on the next tick
+        int passed;   // the last portal it went through, -1 = none
+        int ride;     // slope it is on, 0 = none
+        Mode mode;
+        bool mini;
+        Moves const* moves;
+        float floor, ceil;
     };
     struct State {
         Body body[2];
@@ -93,10 +111,15 @@ private:
     View m_last;
     bool m_hasLast = false, m_lastHold = false;
     int m_heldFor = 0, m_stoodFor[2] = {}; // in ticks
+    int m_lastRide[2] = {};    // slope at the last view, 0 = none
     int m_lastTouched[2] = {}; // orb or pad at the last view, 0 = none
 
     static int key(Mode mode, bool mini, float dx);
-    void watchOne(View const& before, View const& now, bool held, bool pressed, int& stoodFor, int touched);
+    void watchOne(View const& before, View const& now, bool held, bool pressed, int& stoodFor, int touched, int rideBefore, int rideNow, float above);
+    static float rise(Thing const& slope) { return (slope.at[1].second - slope.at[0].second) / std::max(slope.at[1].first - slope.at[0].first, 1.f); }
+    static int rideKey(Thing const& slope, bool flip) { return (static_cast<int>(std::lround(rise(slope) * 20.f)) * 4 + (slope.slope > 0) * 2 + flip) * 2 + 1; }
+    static float usualHeight(Thing const& slope, float size) { return size * std::sqrt(1.f + rise(slope) * rise(slope)); }
+    static bool knowsMoves(Moves const& m, Mode mode);
     static int throwKey(Thing const& thing) { return thing.type * 2 + (thing.kind == Kind::Pad) + 1; }
     bool knowsOne(View const& view) const;
 };

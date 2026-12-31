@@ -1,3 +1,10 @@
+# 1.10.0
+- Fixed starting every try from 0% forever when the best run turned out to be wrong
+- One bad checkpoint no longer throws away all the others
+- Slopes: learns how every gamemode slides on them, leaves them and jumps from them
+- Plans through gravity, size and gamemode portals instead of stopping there
+- Fixed thinking there is a way through when it only lives a little longer
+
 # 1.9.1
 - Fixed getting stuck forever at a hard part when remembered paths did not work again
 - Fixed planning falls and climbs that were too slow, mostly in ship, UFO and swing

@@ -17,8 +17,9 @@ struct Mover {
 struct Sim {
     LevelMap const& map; float endX; std::vector<std::pair<float, Mode>> modes;
     struct S { float x = 0, y = 15, vy = 0; bool flip = false, last = false, buffer = false; Mode mode = Mode::Cube; float dy = 0; int boost = 0; int tick = 0;
-        float y2 = 285, vy2 = 0, dy2 = 0; bool flip2 = true, last2 = false, buffer2 = false; int boost2 = 0; } s;
-    bool dual = false, lag = false; std::vector<Mover> movers;
+        float y2 = 285, vy2 = 0, dy2 = 0; bool flip2 = true, last2 = false, buffer2 = false; int boost2 = 0; float riding = 0; } s;
+    bool dual = false, lag = false, portals = false; // portals: the map can turn gravity around
+    std::vector<Mover> movers;
     void swap() { std::swap(s.y, s.y2); std::swap(s.vy, s.vy2); std::swap(s.dy, s.dy2); std::swap(s.flip, s.flip2); std::swap(s.last, s.last2); std::swap(s.buffer, s.buffer2); std::swap(s.boost, s.boost2); }
     int step(bool hold) {
         s.tick++;
@@ -34,7 +35,7 @@ struct Sim {
         if (lag && !dual && (s.mode == Mode::Wave || s.mode == Mode::Ship)) hold = late; // a click that works one tick later
         if (press) s.buffer = true; if (!hold) s.buffer = false;
         s.mode = modeAt(s.x); float oldY = s.y; bool fly = isFlying(s.mode);
-        if (!dual && !fly && (s.mode == Mode::Cube || s.mode == Mode::Robot)) s.flip = false;
+        if (!dual && !portals && !fly && (s.mode == Mode::Cube || s.mode == Mode::Robot)) s.flip = false;
         float g = s.flip ? -1 : 1, top = 300;
         if (s.mode == Mode::Wave) s.vy = hold ? VX : -VX;
         else if (s.mode == Mode::Ship) s.vy = std::clamp(s.vy + (hold ? 900.f : -900.f) * g * DT, -400.f, 400.f);
@@ -49,16 +50,37 @@ struct Sim {
         if (s.y > top - 15 && (fly || dual || s.mode == Mode::Ball || s.mode == Mode::Spider)) land(top - 15);
         if (!hold) s.boost = 0;
         int res = 0; float r = s.mode == Mode::Wave ? 5 : 15;
+        // Slopes: every gamemode slides on them at its own height and leaves them with its own speed.
+        float wasRiding = s.riding; s.riding = 0;
+        auto slide = [&](Thing const& t) {
+            if (!t.slope || t.kind != Kind::Solid || s.mode == Mode::Wave) return;
+            float side = t.slope, rise = (t.at[1].second - t.at[0].second) / 60, above = 15 * std::sqrt(1 + rise * rise) + (s.mode == Mode::Ship ? 1 : s.mode == Mode::Ball ? -1 : 0);
+            if (s.x < t.minX || s.x > t.maxX) return;
+            float height = (s.y - t.surface(s.x)) * side;
+            if (height > above + (wasRiding != 0 && rise * side < 0 && !fly && s.vy * g <= 0 ? 2.f : 0.f)) return;
+            if (height < above - 16) { res = 1; return; }
+            if (s.mode == Mode::Cube && side != g) { res = 1; return; }
+            s.y = t.surface(s.x) + above * side; s.vy = rise * VX; s.riding = rise * VX + .001f; ground = true;
+        };
         auto touch = [&](Thing const& t) {
+            if (t.slope && s.mode != Mode::Wave) return;
+            if (t.kind == Kind::Portal && portals) {
+                if (!t.hits(s.x, s.y, r, r)) return;
+                bool to = t.effect == Effect::FlipOn ? true : t.effect == Effect::FlipOff ? false : s.flip;
+                if (to != s.flip) { s.flip = to; s.vy *= .5f; ground = false; }
+                return;
+            }
             if (!t.hits(s.x, s.y, r, r)) return;
             if (t.kind == Kind::Hazard || (t.kind == Kind::Solid && s.mode == Mode::Wave)) { res = 1; return; }
             if (t.kind == Kind::Orb && s.buffer && !ground) { s.vy = t.type == 1 ? 440 : 610; s.buffer = false; return; }
             if (t.kind == Kind::Pad) { s.vy = 860; padded = true; return; }
             if (t.kind != Kind::Solid) return;
-            if (oldY - r >= t.maxY - 9) land(t.maxY + r);
-            else if ((fly || s.mode == Mode::Ball) && oldY + r <= t.minY + 9) land(t.minY - r);
+            if (oldY - r >= t.maxY - 9 && !(portals && s.flip && s.mode == Mode::Cube)) land(t.maxY + r);
+            else if ((fly || s.mode == Mode::Ball || (portals && s.flip)) && oldY + r <= t.minY + 9) land(t.minY - r);
             else res = 1;
         };
+        map.forEachIn(s.x - 15, s.x + 15, slide);
+        if (wasRiding != 0 && s.riding == 0 && !fly && s.vy == wasRiding - .001f) s.vy *= 1.2f; // thrown off the end
         map.forEachIn(s.x - 15, s.x + 15, touch);
         for (auto& m : movers) if (std::abs(m.thing.minX - s.x) < 100) touch(m.at(s.tick));
         if (ground && s.buffer && !fly && !padded) {
@@ -68,7 +90,7 @@ struct Sim {
                 s.flip = !s.flip; s.buffer = false; s.y = s.flip ? top - 15 : 15; s.vy = 0;
                 map.forEachIn(s.x - 15, s.x + 15, [&](Thing const& t) { if (t.kind == Kind::Hazard && s.x + 15 > t.minX && s.x - 15 < t.maxX && s.y + 15 > t.minY && s.y - 15 < t.maxY) res = 1; });
             }
-            else { s.vy = 610 * g; }
+            else { s.vy = 610 * g + (s.riding != 0 ? std::max(0.f, s.vy * g) * g * .8f : 0.f); s.riding = 0; }
         }
         s.dy = s.y - oldY;
         return res ? res : s.x >= endX ? 2 : 0;
@@ -81,7 +103,7 @@ bool lagging = false;
 bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
     map.build(); Solver solver; solver.begin(map, seed);
     if (getenv("BOXES")) { LevelMap plain; for (auto t : map.things()) { t.radius = 0; t.corners = t.slope = 0; plain.add(t); } plain.build(); solver.begin(plain, seed); } // how it was before 1.9.0
-    Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.lag = lagging; sim.movers = movers; std::vector<Sim::S> saves;
+    Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.portals = map.count(Kind::Portal) > 0; sim.lag = lagging; sim.movers = movers; std::vector<Sim::S> saves;
     if (live && !movers.empty()) solver.setLookup([&](View const& v, std::vector<Thing>& out) {
         for (auto& m : movers) if (std::abs(m.thing.minX - v.x) < 420) {
             Thing t = m.at(sim.s.tick); t.vy = t.minY - m.at(sim.s.tick - 6).minY; t.vy /= 6; out.push_back(t);
@@ -106,7 +128,7 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         solver.startTry(); int res = 0;
         while (!res) {
             if (solver.wantsCheckpoint(t)) { saves.push_back(sim.s); solver.checkpointPlaced(t); }
-            View v; v.tick = t; v.x = sim.s.x; v.y = sim.s.y; v.dx = Sim::VX * Sim::DT; v.dy = sim.s.dy; v.upsideDown = sim.s.flip; v.mode = v.mode2 = sim.modeAt(sim.s.x); v.dual = dual; v.y2 = sim.s.y2; v.dy2 = sim.s.dy2; v.upsideDown2 = sim.s.flip2;
+            View v; v.tick = t; v.x = sim.s.x; v.y = sim.s.y; v.dx = Sim::VX * Sim::DT; v.dy = sim.s.dy; v.floorY = 0; v.upsideDown = sim.s.flip; v.mode = v.mode2 = sim.modeAt(sim.s.x); v.dual = dual; v.y2 = sim.s.y2; v.dy2 = sim.s.dy2; v.upsideDown2 = sim.s.flip2;
             res = sim.step(solver.decide(v)); t++; ticks++;
         }
         if (getenv("VERBOSE") && solver.tries() % std::atoi(getenv("VERBOSE")) == 0) std::printf("  try %d base %d died %d best %d stage %d repairs %d\n", solver.tries(), base, t - 1, solver.bestTick(), solver.stuckLevel(), solver.repairs());
@@ -122,12 +144,14 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
 
 // Tries (nearly) every possible run, to prove a made-up level can be beaten at all.
 int furthest(LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, bool dual = false) {
-    map.build(); Sim sim{ map, end, modes, {} }; sim.dual = dual; std::vector<Sim::S> now{ {} };
+    map.build(); Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.portals = map.count(Kind::Portal) > 0; std::vector<Sim::S> now{ {} };
+    // Ships have endless slightly different paths, so look at those a bit more roughly.
+    float const fine = !modes.empty() && modes[0].second == Mode::Ship ? .7f : 3.f;
     for (int t = 0;; t++) {
         std::vector<Sim::S> next; std::set<std::tuple<int, int, bool, int, int>> seen;
         for (auto& s : now) for (bool hold : { false, true }) {
             sim.s = s; int res = sim.step(hold); if (res == 2) return -1;
-            if (!res && seen.insert({ int(sim.s.y * 3), int(sim.s.vy / 8), sim.s.last, int(sim.s.y2 * 3) * dual, int(sim.s.vy2 / 8) * dual }).second) next.push_back(sim.s);
+            if (!res && seen.insert({ int(sim.s.y * fine), int(sim.s.vy * fine / 24), sim.s.last * 2 + sim.s.flip, int(sim.s.y2 * fine) * dual, int(sim.s.vy2 * fine / 24) * dual }).second) next.push_back(sim.s);
         }
         if (next.empty()) return t;
         now = std::move(next);
@@ -146,7 +170,7 @@ int main(int argc, char** argv) {
     { LevelMap m; for (float x = 600; x < 6000; x += 390) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Solid, x + 60, 0, x + 90, 30 }); m.add({ Kind::Solid, x + 165, 0, x + 195, 60 }); } ok &= run("cube platforms", m, 6500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 5000; x += 500) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Orb, x + 85, 40, x + 115, 75 }); } ok &= run("cube orbs", m, 5500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 7000; x += r(620, 760)) { // chains of orbs over long spike pits, some orbs are weaker
-          int n = 1 + rng() % 3; float end = x + 100; for (int i = 0; i < n; i++) { bool weak = rng() % 3 == 0; float y = r(45, 75); m.add({ Kind::Orb, end - 15, y, end + 15, y + 30, 0, 0, weak }); end += weak ? 85 : 118; }
+          int n = 1 + rng() % 3; float end = x + 100; for (int i = 0; i < n; i++) { bool weak = rng() % 3 == 0; float y = r(45, 75); Thing o{ Kind::Orb, end - 15, y, end + 15, y + 30 }; o.type = weak; m.add(o); end += weak ? 85 : 118; }
           for (float s = x; s < end - 25; s += 30) spike(m, s); }
       if (furthest(m, 8000, {}) < 0) ok &= run("orb chains", m, 8000, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 7000; x += r(420, 560)) { m.add({ Kind::Pad, x, 0, x + 25, 4 }); for (float s = x + 60; s < x + 180; s += 30) spike(m, s); if (rng() % 2) spike(m, x + 290 + r(-20, 40)); }
@@ -181,6 +205,21 @@ int main(int argc, char** argv) {
           Thing c{ Kind::Solid, x, lo + G, x + 60, hi + G }; c.slope = -1; c.corners = 3; c.at = { { { x, y + G }, { x + 60, to + G }, { up ? x : x + 60, hi + G } } }; m.add(c); m.add({ Kind::Solid, x, hi + G, x + 60, 300 });
           y = to; }
       if (furthest(m, 6500, { { 300, Mode::Wave } }) < 0) ok &= run("slopes, wave", m, 6500, { { 300, Mode::Wave } }, 20000); }
+    // Hills to slide over, with spikes on and between them.
+    auto hill = [](LevelMap& m, float x, float from, float to, float base = 0) {
+        bool up = to > from; float lo = std::min(from, to), hi = std::max(from, to);
+        Thing f{ Kind::Solid, x, base + lo, x + 60, base + hi }; f.slope = 1; f.corners = 3; f.at = { { { x, base + from }, { x + 60, base + to }, { up ? x + 60 : x, base + lo } } }; m.add(f);
+        if (lo > 0) m.add({ Kind::Solid, x, base, x + 60, base + lo }); };
+    for (Mode mode : { Mode::Cube, Mode::Ball, Mode::Ship }) {
+        LevelMap m; for (float x = 600; x < 6000; x += r(520, 640)) {
+            float h = rng() % 2 ? 60 : 30; hill(m, x, 0, h); m.add({ Kind::Solid, x + 60, 0, x + 180, h }); if (rng() % 2) m.add({ Kind::Hazard, x + 117, h + 6, x + 123, h + 18 }); hill(m, x + 180, h, 0);
+            spike(m, x + 240 + r(60, 110)); if (mode != Mode::Cube) m.add({ Kind::Hazard, x + r(20, 160), h + 85, x + 230, 300 }); }
+        if (furthest(m, 6500, { { 300, mode } }) < 0) ok &= run(mode == Mode::Cube ? "hills, cube" : mode == Mode::Ball ? "hills, ball" : "hills, ship", m, 6500, { { 300, mode } }, 20000); }
+    { LevelMap m; bool flip = false; m.add({ Kind::Solid, 300, 240, 9000, 270 }); // gravity portals between two floors
+      for (float x = 600; x < 6500; x += r(330, 520)) {
+          int n = 1 + rng() % 2; for (int i = 0; i < n; i++) { float at = x + i * 30; m.add({ Kind::Hazard, at + 12, flip ? 222.f : 6.f, at + 18, flip ? 234.f : 18.f }); }
+          if (rng() % 2) { flip = !flip; Thing p{ Kind::Portal, x + 170, 0, x + 200, 240 }; p.effect = flip ? Effect::FlipOn : Effect::FlipOff; m.add(p); m.add({ Kind::Hazard, x + 230 + r(0, 60), flip ? 0.f : 180.f, x + 320, flip ? 60.f : 240.f }); } }
+      if (furthest(m, 7000, {}) < 0) ok &= run("gravity portals", m, 7000, {}, 20000); }
     auto spikes = [&](LevelMap& m, int most) { for (float x = 600; x < 6000; x += r(190, 420)) { int n = 1 + rng() % most; for (int i = 0; i < n; i++) spike(m, x + i * 30); } };
     { LevelMap m; spikes(m, 3); // the low ceilings only fit a short robot jump
       for (float x = 6300; x < 8000; x += 420) { spike(m, x); m.add({ Kind::Hazard, x - 60, 95, x + 90, 300 }); }
