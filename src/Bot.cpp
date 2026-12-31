@@ -348,6 +348,7 @@ void Bot::start(PlayLayer* layer) {
     m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
     m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = m_judgedAt = m_shifted = m_lastShift = 0;
     m_putRight = true;
+    m_strangers = 0;
     for (auto& worst : m_worstLoad) worst = 0.0;
     m_poses.clear();
 
@@ -461,13 +462,20 @@ void Bot::restart(PlayLayer* layer) {
     if (!search || m_exact) {
         if (count() > 0) layer->removeAllCheckpoints();
     } else {
-        while (count() > m_solver.checkpointCount()) {
+        // GD always goes back to the newest one. It places some by itself too, so count
+        // on nothing: remove until the newest one really is the bot's.
+        m_poses.resize(std::min(m_poses.size(), m_solver.checkpointCount()));
+        CheckpointObject* const wanted = m_poses.empty() ? nullptr : m_poses.back().checkpoint.data();
+        while (count() > 0 && layer->m_checkpointArray->lastObject() != wanted) {
             auto before = count();
+            bool const own = std::any_of(m_poses.begin(), m_poses.end(), [&](Poses const& p) { return p.checkpoint.data() == layer->m_checkpointArray->lastObject(); });
+            if (!own) m_strangers++;
             layer->removeCheckpoint(false); // the newest one
             if (count() >= before) break;
         }
-        if (count() != m_solver.checkpointCount()) {
-            log::warn("Checkpoints do not line up, switching to exact mode");
+        bool const ready = wanted ? count() > 0 && layer->m_checkpointArray->lastObject() == wanted : count() == 0;
+        if (!ready || m_poses.size() != m_solver.checkpointCount()) {
+            log::warn("Lost a checkpoint, switching to exact mode");
             m_exact = true;
             layer->removeAllCheckpoints();
         }
@@ -507,12 +515,14 @@ void Bot::placeCheckpoint(PlayLayer* layer) {
     if (!m_exact) {
         auto before = layer->m_checkpointArray->count();
         m_internal = true;
-        layer->markCheckpoint();
+        auto const made = layer->markCheckpoint();
         m_internal = false;
         if (layer->m_checkpointArray->count() != before + 1) return;
+        auto const checkpoint = static_cast<CheckpointObject*>(layer->m_checkpointArray->lastObject());
+        if (made && made != checkpoint) return;
         m_poses.resize(m_solver.checkpointCount());
         bool const dual = layer->m_gameState.m_isDualMode && layer->m_player2;
-        m_poses.push_back({ Pose::of(layer->m_player1), Pose::of(dual ? layer->m_player2 : layer->m_player1), dual });
+        m_poses.push_back({ Pose::of(layer->m_player1), Pose::of(dual ? layer->m_player2 : layer->m_player1), dual, checkpoint });
     }
     m_solver.checkpointPlaced(m_tick);
 }
@@ -788,7 +798,7 @@ void Bot::copyReport(PlayLayer* layer) {
         "Auto Clear {} report\nlevel {} ({}) length {:.0f} best {:.2f}% phase {}{}\nwrong loads {} failed checks {} parts {} learning power {}\n{}\n{}",
         Mod::get()->getVersion().toVString(), std::string(level->m_levelName), level->m_levelID.value(), layer->m_levelLength, m_bestPercent,
         static_cast<int>(m_phase), m_exact ? " exact" : "", m_wrongLoads, m_failedReplays, m_partsPerTick,
-        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nput right {} shifted {} by {} loads off by x {:.3f} y {:.3f} speed {:.3f} fall {:.3f}", m_putRight, m_shifted, m_lastShift, m_worstLoad[0], m_worstLoad[1], m_worstLoad[2], m_worstLoad[3])
+        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nput right {} shifted {} by {} others {} loads off by x {:.3f} y {:.3f} speed {:.3f} fall {:.3f}", m_putRight, m_shifted, m_lastShift, m_strangers, m_worstLoad[0], m_worstLoad[1], m_worstLoad[2], m_worstLoad[3])
     );
     (void)file::writeString(Mod::get()->getSaveDir() / "report.txt", text);
     bool const copied = clipboard::write(text);

@@ -91,6 +91,13 @@ void Solver::startTry() {
         return;
     }
 
+    if (m_doubts > 0) {
+        // It died too early last time. Play it again without changing anything.
+        p.pivot = std::max(base, m_bestDeath - 1);
+        m_plan = p;
+        return;
+    }
+
     moveSpotBase();
     int const window = std::min(BACKOFF[std::min(m_stage, STAGES - 1)], m_bestDeath - base);
     int const at = std::clamp(m_bestDeath - 1, 0, static_cast<int>(m_bestModes.size()) - 1);

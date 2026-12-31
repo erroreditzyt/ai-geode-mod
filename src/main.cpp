@@ -5,6 +5,7 @@
 #include <Geode/modify/GameStatsManager.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 
 using namespace geode::prelude;
 
@@ -110,6 +111,16 @@ class $modify(BotPlayLayer, PlayLayer) {
         bot.restoreStats(level);
         PlayLayer::onQuit();
         bot.restoreStats(level);
+    }
+};
+
+// GD's own automatic checkpoints would end up between the bot's.
+class $modify(PlayerObject) {
+    $override
+    void tryPlaceCheckpoint() {
+        auto& bot = Bot::get();
+        if (PlayLayer::get() && bot.controlling() && !bot.placing()) return;
+        PlayerObject::tryPlaceCheckpoint();
     }
 };
 

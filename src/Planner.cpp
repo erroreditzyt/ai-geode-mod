@@ -451,6 +451,43 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
         if (top > -1e8f) s.value -= std::clamp(std::max(s.body[0].y - top - 60.f, bottom - 60.f - s.body[0].y) * .1f, 0.f, 20.f);
         if (s.value > last[pick].value) pick = i;
     }
+    // On the ground, one jump can be the very last moment before falling off. Take one that
+    // also works a little earlier and later, so tiny differences do not break the run.
+    if (!flying && last.size() > 1) {
+        std::vector<int> order(last.size());
+        for (int i = 0; i < static_cast<int>(order.size()); i++) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return last[a].value > last[b].value; });
+        std::vector<uint8_t> clicks(lived);
+        int bestSafe = -1;
+        for (int n = 0; n < static_cast<int>(std::min<size_t>(order.size(), 24)); n++) {
+            if (last[order[n]].missed > last[order[0]].missed) continue;
+            for (int layer = static_cast<int>(layers.size()) - 1, at = order[n]; layer > 0; layer--) {
+                clicks[layer - 1] = layers[layer][at].hold;
+                at = layers[layer][at].from;
+            }
+            int safe = 0;
+            for (int shift : { -3, -2, -1, 1, 2, 3 }) {
+                State s = layers[0][0];
+                bool alive = true;
+                for (int k = 0; k < lived * 4 / 5 && alive && !s.done; k++) {
+                    int const from = k - shift;
+                    bool const h = from < 0 ? lastHold : from < lived ? clicks[from] != 0 : false;
+                    for (int b = 0; b < bodies && alive; b++) {
+                        int const what = move(s.body[b], h, h && !s.held, k, s.held);
+                        alive = what != 1;
+                        if (what == 2) s.done = true;
+                    }
+                    s.held = h;
+                }
+                safe += alive ? (std::abs(shift) == 1 ? 3 : std::abs(shift) == 2 ? 2 : 1) : 0;
+            }
+            if (safe > bestSafe) {
+                bestSafe = safe;
+                pick = order[n];
+                if (safe == 12) break;
+            }
+        }
+    }
     if (offRoute) *offRoute = last[pick].missed > 0;
     out.assign(lived, 0);
     if (heights) heights->assign(lived, NOWHERE);

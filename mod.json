@@ -5,7 +5,7 @@
 	},
 	"id": "erroreditzyt.auto-clear",
 	"name": "Auto Clear",
-	"version": "1.14.0",
+	"version": "1.15.0",
 	"developer": "erroreditzyt",
 	"description": "Scans a level, learns the clicks and plays it for you. Progress is never saved.",
 	"tags": ["gameplay", "cheat"],

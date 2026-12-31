@@ -37,6 +37,7 @@ public:
     bool controlling() const { return active() && m_phase != Phase::Finish; }
     bool hidden() const { return m_phase == Phase::Search || m_phase == Phase::Check; }
     bool used() const { return m_used; } // safe mode stays on until the level is left
+    bool placing() const { return m_internal; } // this checkpoint comes from the bot
     bool sending() const { return m_sending; } // this press comes from the bot
 
     void restoreStats(GJGameLevel* level);
@@ -84,9 +85,10 @@ private:
         static Pose of(PlayerObject* player);
         bool apply(PlayerObject* player) const; // true if something was off
     };
-    struct Poses { Pose first, second; bool dual; };
+    struct Poses { Pose first, second; bool dual = false; geode::Ref<CheckpointObject> checkpoint; };
     std::vector<Poses> m_poses;
     int m_wrongLoads = 0;
+    int m_strangers = 0; // checkpoints in the way that are not from the bot
     double m_worstLoad[4] = {}; // x, y, speed and fall speed: how far off they came back at most
     int m_shifted = 0, m_lastShift = 0; // checkpoints that came back at another tick
     bool m_putRight = true; // switched when checkpoints keep failing

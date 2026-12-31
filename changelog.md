@@ -1,3 +1,8 @@
+# 1.15.0
+- Fixed loading the wrong checkpoint: GD's automatic checkpoints got in between the bot's, so it could start hundreds of units away from where it should
+- Safer jumps: prefers clicks that also work a tick or two earlier and later, instead of jumping at the very last moment
+- Plays a run again without any change before deciding that it is broken
+
 # 1.14.0
 - Fixed repairing the same spot hundreds of times: a fix that keeps failing from 0% is now looked for from 0%, not from a checkpoint
 - Repairing the same spot again looks further back each time
