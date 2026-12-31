@@ -141,7 +141,7 @@ bool Planner::standsOn(Thing const& t, View const& v) {
 
 bool Planner::knows(View const& v) const { return knowsOne(v) && (!v.dual || knowsOne(v.second())); }
 
-int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out, std::vector<float>* heights) const {
+int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out, std::vector<float>* heights) const {
     out.clear();
     int const bodies = view.dual ? 2 : 1;
     View const views[2] = { view, view.dual ? view.second() : view };
@@ -328,6 +328,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
         }
     }
     first.held = lastHold;
+    first.since = heldFor;
     first.from = -1;
     layers[0].push_back(first);
 
@@ -347,8 +348,11 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     continue;
                 }
                 bool const press = h && !s.held;
+                bool const keeps = (h != 0) == s.held;
+                bool const early = s.since < style.gap; // too soon to change again
+                if (early && !keeps) continue;
                 // Clicking in the middle of a jump does nothing, so do not think about it.
-                bool useful = !h || flying;
+                bool useful = !h || flying || early;
                 for (int b = 0; b < bodies && !useful; b++) useful = s.body[b].ground && !s.body[b].wait;
                 if (!useful && press) for (int t : touching[k]) useful |= things[t].kind == Kind::Orb;
                 if (!useful) continue;
@@ -365,6 +369,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                 s.done = result == 2;
                 s.clicks += press;
                 s.held = h;
+                s.since = keeps ? std::min(s.since + step, 1000) : step;
                 uint64_t code = s.done ? 1 : 0;
                 for (int b = 0; b < bodies; b++) {
                     auto& at = s.body[b];
@@ -376,11 +381,12 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     code = code * 2u + (at.ride != 0);
                 }
                 code = code * 2u + (h && (!(view.mode == Mode::Ship || view.mode == Mode::Wave) || moves[0]->lag.value > .5f));
+                if (style.gap > 1) code = code * 8u + static_cast<unsigned>(std::min(s.since, style.gap) * 3 / style.gap) * 2u + s.held;
                 if (seen.insert(code).second) next.push_back(s);
             }
         }
         if (next.empty()) break;
-        if (size_t const most = flying && !style.fine ? MOST_STATES : MOST_STATES_ON_GROUND; next.size() > most) {
+        if (size_t const most = flying && !style.fine && style.gap <= 1 ? MOST_STATES : MOST_STATES_ON_GROUND; next.size() > most) {
             std::shuffle(next.begin(), next.end(), rng);
             next.resize(most);
         }
@@ -394,7 +400,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
     int pick = 0;
     for (int i = 0; i < static_cast<int>(last.size()); i++) {
         auto& s = last[i];
-        s.value = -static_cast<float>(s.clicks) * .4f - std::abs(s.body[0].dy) * (flying ? .5f : 0.f) + (s.body[0].ground && !flying ? .5f : 0.f) + random(0.f, 6.f) * style.noise;
+        s.value = -static_cast<float>(s.clicks) * (style.gap > 1 || style.fewClicks ? 1.5f : .4f) - std::abs(s.body[0].dy) * (flying ? .5f : 0.f) + (s.body[0].ground && !flying ? .5f : 0.f) + random(0.f, 6.f) * style.noise;
         if (s.value > last[pick].value) pick = i;
     }
     out.assign(lived, 0);

@@ -108,11 +108,11 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         for (auto& m : movers) if (std::abs(m.thing.minX - v.x) < 420) {
             Thing t = m.at(sim.s.tick); t.vy = t.minY - m.at(sim.s.tick - 6).minY; t.vy /= 6; out.push_back(t);
         }
-    }); int replays = 0; long ticks = 0; bool exact = false;
+    }); solver.setCalm(getenv("CALM") ? std::atoi(getenv("CALM")) : 8); int replays = 0; long ticks = 0; bool exact = false;
     while (solver.tries() < limit) {
         if (quitAfter && solver.tries() == quitAfter) {
             // Close the game, open it again and go on from the saved clicks.
-            int before = solver.bestTick(); auto saved = solver.best(); solver.begin(map, 99); solver.loadRun(saved);
+            int before = solver.bestTick(); auto saved = solver.best(); solver.begin(map, 99); solver.setCalm(8); solver.loadRun(saved);
             sim.s = {}; int i = 0; while (!sim.step(i < (int)saved.size() && saved[i])) i++;
             solver.onReplayDeath(i); saves.clear(); quitAfter = 0;
             if (i < before) { std::printf("FAIL %s forgot progress (%d < %d)\n", name, i, before); return false; }
@@ -136,7 +136,10 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         if (res == 1) { solver.onDeath(t - 1); continue; }
         solver.onWin(); sim.s = {}; int i = 0; res = 0;
         while (!res) { res = sim.step(i < (int)solver.best().size() && solver.best()[i]); i++; }
-        if (res == 2) { std::printf("PASS %-22s tries=%d ticks=%ld replays=%d\n", name, solver.tries(), ticks, replays + 1); return true; }
+        if (res == 2) {
+            auto& best = solver.best(); std::vector<int> presses; for (int k = 1; k < (int)best.size(); k++) if (best[k] && !best[k - 1]) presses.push_back(k);
+            int peak = 0; for (size_t a = 0, b = 0; b < presses.size(); b++) { while (presses[b] - presses[a] >= 240) a++; peak = std::max(peak, int(b - a) + 1); }
+            std::printf("PASS %-22s tries=%d ticks=%ld replays=%d clicks=%zu cps=%d\n", name, solver.tries(), ticks, replays + 1, presses.size(), peak); return true; }
         solver.onReplayDeath(i - 1); saves.clear(); if (++replays >= 3) exact = true;
     }
     std::printf("FAIL %-22s stuck at tick %d after %d tries\n", name, solver.bestTick(), solver.tries()); return false;

@@ -352,6 +352,8 @@ void Bot::start(PlayLayer* layer) {
 
     this->levelKey(layer);
     m_solver.begin(this->scan(layer), 12345u);
+    auto const cps = static_cast<int>(Mod::get()->getSettingValue<int64_t>("target-cps"));
+    m_solver.setCalm(cps > 0 ? (120 + cps / 2) / cps : 1); // a hold and a pause per click, 240 ticks a second
     if (!m_moving.empty()) {
         m_solver.setLookup([this](View const& view, std::vector<Thing>& out) { this->findMoving(view, out); });
     }
@@ -609,7 +611,7 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
                 return true;
             case Phase::Check:
                 this->saveRun();
-                Notification::create("Auto Clear: found a full run!", NotificationIcon::Success)->show();
+                Notification::create(fmt::format("Auto Clear: found a full run! At most {} CPS", m_solver.peakClicks()), NotificationIcon::Success)->show();
                 this->beginPhase(layer, Phase::Play);
                 return false;
             default:

@@ -20,6 +20,8 @@ public:
         int horizon = 110;   // how many ticks to think ahead
         int step = 4;        // ticks between decisions while flying
         float margin = 4.f;  // distance to keep from spikes and walls
+        int gap = 1;         // shortest hold and shortest pause, in ticks. Longer = calmer clicks
+        bool fewClicks = false; // of the paths that work, take one with few clicks
         bool fine = false;   // tell apart paths that are very close together
         float noise = .5f;   // how often to prefer another path that also works
     };
@@ -37,7 +39,7 @@ public:
 
     // Fills `out` with one hold/release per tick. Returns how many ticks it thinks
     // they survive; `horizon` means all of them.
-    int plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out,
+    int plan(View const& view, bool lastHold, int heldFor, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out,
         std::vector<float>* heights = nullptr) const; // where it expects to be after every tick
     // For the report.
     std::string describe(View const& view) const;
@@ -103,6 +105,7 @@ private:
         int from;    // state it came from
         uint8_t hold;
         int clicks;
+        int since; // ticks since the last press or release
         float value;
     };
 

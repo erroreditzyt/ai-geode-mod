@@ -5,7 +5,7 @@
 	},
 	"id": "erroreditzyt.auto-clear",
 	"name": "Auto Clear",
-	"version": "1.10.0",
+	"version": "1.11.0",
 	"developer": "erroreditzyt",
 	"description": "Scans a level, learns the clicks and plays it for you. Progress is never saved.",
 	"tags": ["gameplay", "cheat"],
@@ -32,6 +32,14 @@
 			"default": 25,
 			"min": 4,
 			"max": 200
+		},
+		"target-cps": {
+			"type": "int",
+			"name": "Target CPS",
+			"description": "Tries to stay at or under this many clicks a second. It only goes over it where it finds <cy>no other way</c>. 0 turns this off. Counts for new runs, so delete the saved run first.",
+			"default": 15,
+			"min": 0,
+			"max": 120
 		},
 		"exact-mode": {
 			"type": "bool",

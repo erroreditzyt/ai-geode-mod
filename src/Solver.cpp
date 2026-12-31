@@ -31,6 +31,14 @@ void Solver::begin(LevelMap map, uint32_t seed) {
     m_rng.seed(seed);
 }
 
+int Solver::heldFor(int tick) const {
+    int const last = std::min(tick, static_cast<int>(m_current.size())) - 1;
+    if (last < 0) return 1000;
+    int n = 0;
+    while (n < 60 && last - n >= 0 && m_current[last - n] == m_current[last]) n++;
+    return n;
+}
+
 int Solver::backoff() const {
     int const usual = BACKOFF[std::min(m_stage, STAGES - 1)];
     // Go back to before the point of no return.
@@ -65,6 +73,9 @@ void Solver::startTry() {
     p.think = true;
     p.style.horizon = chance(.2f) ? whole(200, 330) : whole(70, 170); // now and then, look much further
     p.style.step = whole(2, 6);
+    // Calm first. The longer it is stuck, the more often it may click as fast as it wants.
+    p.gap = p.style.gap = chance(m_stage == 0 ? (m_stageTries < 40 ? 1.f : .8f) : .6f) ? m_calm : 1;
+    p.style.fewClicks = m_calm > 1;
     p.style.margin = real(0.f, 9.f);
     p.style.noise = real(0.f, 1.f);
     int const base = baseTick();
@@ -343,6 +354,7 @@ void Solver::watch(View const& v, bool lastHold) {
 
 bool Solver::decide(View const& real) {
     int const t = real.tick;
+    bool guessed = false;
     watch(real, t > 0 && t <= static_cast<int>(m_current.size()) && m_current[t - 1]);
     View const v = real.dual && m_plan.watchSecond ? real.second() : real;
     if (m_stage >= 1 && t % 8 == 0 && t > baseTick() && t >= m_plan.pivot) remember(real);
@@ -359,6 +371,7 @@ bool Solver::decide(View const& real) {
     } else if (t < m_plan.simpleUntil) {
         hold = false;
     } else if (isFlying(v.mode)) {
+        guessed = true;
         switch (m_plan.fly) {
             case Fly::Steer: hold = steer(v); break;
             case Fly::Random: randomClicks(t); hold = t < m_holdUntil; break;
@@ -373,6 +386,7 @@ bool Solver::decide(View const& real) {
             case Ground::Idle: break;
         }
     }
+    if (guessed && m_plan.gap > 1 && t > 0 && t <= static_cast<int>(m_current.size()) && hold != (m_current[t - 1] != 0) && heldFor(t) < m_plan.gap) hold = !hold;
     if (m_onBest) {
         if (t < static_cast<int>(m_bestPath.size()) && m_bestPath[t] != NOWHERE && std::abs(m_bestPath[t] - real.y) > 1.f) m_drifted = true;
         if (t >= static_cast<int>(m_best.size()) || (m_best[t] != 0) != hold) m_onBest = false;
@@ -538,7 +552,8 @@ bool Solver::think(View const& v, bool& hold) {
             }
         }
         bool const last = !m_current.empty() && m_current.back();
-        int lived = m_planner.plan(v, last, around, m_plan.style, m_rng, m_idea, &m_expected);
+        int const held = heldFor(v.tick);
+        int lived = m_planner.plan(v, last, held, around, m_plan.style, m_rng, m_idea, &m_expected);
         auto whole = [](int ticks, Planner::Style const& style) { return ticks >= style.horizon / std::max(style.step, 1) * style.step - style.step; };
         bool through = whole(lived, m_plan.style) || (!isFlying(v.mode) && lived >= m_plan.style.horizon - 2);
         if (!through) {
@@ -549,8 +564,24 @@ bool Solver::think(View const& v, bool& hold) {
             tight.step = chance(.5f) ? 1 : std::max(1, tight.step / 2);
             std::vector<uint8_t> other;
             std::vector<float> otherWay;
-            int const more = m_planner.plan(v, last, around, tight, m_rng, other, &otherWay);
-            bool const fits = whole(more, tight);
+            int more = m_planner.plan(v, last, held, around, tight, m_rng, other, &otherWay);
+            bool fits = whole(more, tight);
+            if (!fits && tight.gap > 1) {
+                // Still no way: click a bit faster, then as fast as it takes.
+                for (int gap : { (tight.gap * 2 + 2) / 3, (tight.gap + 2) / 3, 2, 1 }) {
+                    if (gap == 1 && m_stage == 0 && m_stageTries < 12) break;
+                    if (gap >= tight.gap) continue;
+                    tight.gap = gap;
+                    std::vector<uint8_t> faster;
+                    std::vector<float> fasterWay;
+                    int const reach2 = m_planner.plan(v, last, held, around, tight, m_rng, faster, &fasterWay);
+                    if (reach2 <= more) continue;
+                    more = reach2;
+                    other = std::move(faster);
+                    otherWay = std::move(fasterWay);
+                    if ((fits = whole(more, tight))) break;
+                }
+            }
             if (more > lived || fits) {
                 through = through || fits;
                 lived = more;

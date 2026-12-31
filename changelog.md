@@ -1,3 +1,7 @@
+# 1.11.0
+- Calmer clicks: new Target CPS setting. It only clicks faster where it finds no other way
+- Shows the highest CPS of the run when it finds one
+
 # 1.10.0
 - Fixed starting every try from 0% forever when the best run turned out to be wrong
 - One bad checkpoint no longer throws away all the others

@@ -34,6 +34,9 @@ public:
     using Lookup = std::function<void(View const&, std::vector<Thing>&)>;
     void setLookup(Lookup lookup) { m_lookup = std::move(lookup); }
 
+    // Shortest hold and pause to aim for, in ticks. It only clicks faster where it has to.
+    void setCalm(int gap) { m_calm = std::max(1, gap); }
+
     // Tick the next try has to start from. 0 is the start of the level.
     int baseTick() const { return m_checkpoints.empty() ? 0 : m_checkpoints.back(); }
     size_t checkpointCount() const { return m_checkpoints.size(); }
@@ -75,6 +78,17 @@ public:
         if (m_guide.size() > run.size()) run.insert(run.end(), m_guide.begin() + static_cast<std::ptrdiff_t>(run.size()), m_guide.end());
         return run;
     }
+    // The most clicks within one second of the best run.
+    int peakClicks() const {
+        std::vector<int> presses;
+        for (int i = 0; i < static_cast<int>(m_best.size()); i++) if (m_best[i] && (i == 0 || !m_best[i - 1])) presses.push_back(i);
+        int peak = 0;
+        for (size_t from = 0, to = 0; to < presses.size(); to++) {
+            while (presses[to] - presses[from] >= 240) from++;
+            peak = std::max(peak, static_cast<int>(to - from) + 1);
+        }
+        return peak;
+    }
     int bestTick() const { return m_bestDeath; }
     int tries() const { return m_tries; }
     // Everything needed to see from the outside why it is stuck.
@@ -110,6 +124,7 @@ private:
         int shift = 0;       // copy it this many ticks later
         bool trace = false;  // while flying, steer to the guide's heights instead
         Planner::Style style;
+        int gap = 1; // for the guesses: do not change the click sooner than this
         int spot = -1;       // go on from this remembered spot; m_script leads to it
     };
 
@@ -162,6 +177,8 @@ private:
     int m_proven = 0;  // the best run was seen working from 0% up to here
     int m_repairs = 0, m_corrected = 0;
     bool m_fromStart = true;
+    int m_calm = 1;
+    int heldFor(int tick) const; // ticks since the click last changed
     int m_startTick = 0; // where this try began
     int m_bestDeath = 0;
     static constexpr int NEVER = 1 << 30;

@@ -27,6 +27,10 @@ F6 does the same as the first button. If the level gets updated, the old saves a
 
 If it is stuck, pause while it is learning and press **Copy Report**. That copies a text that shows where it dies and what is there.
 
+## Fewer clicks
+
+**Target CPS** in the settings (15 by default) keeps the clicks calm. The bot only goes over it where it finds no other way, for example in a very tight wave. It counts for new runs: press **Delete** first to learn a level again with fewer clicks.
+
 ## How it works
 
 | Step | What happens |
