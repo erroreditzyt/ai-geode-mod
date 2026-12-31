@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <sstream>
+#include <tuple>
 
 using namespace geode::prelude;
 using namespace bot;
@@ -174,15 +175,16 @@ LevelMap Bot::scan(PlayLayer* layer) {
             float r = obj->m_objectRadius * std::max(std::abs(obj->getScaleX()), std::abs(obj->getScaleY()));
             rect = CCRect(pos.x - r, pos.y - r, r * 2.f, r * 2.f);
         }
+        Thing thing{ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY() };
+        thing.type = static_cast<int>(obj->m_objectType);
+        this->readShape(obj, thing);
         counts[static_cast<int>(*kind)]++;
         if (obj->m_groupCount > 0) {
             float const x = static_cast<float>(obj->m_positionX), y = static_cast<float>(obj->m_positionY);
-            m_moving.push_back({
-                obj, *kind, x - rect.getMinX(), rect.getMaxX() - x, y - rect.getMinY(), rect.getMaxY() - y,
-                obj->getScaleX(), obj->getScaleY()
-            });
+            thing.shift(-x, -y);
+            m_moving.push_back({ obj, thing, obj->getRotation(), obj->getScaleX(), obj->getScaleY() });
         }
-        else map.add({ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY(), 0.f, 0.f, static_cast<int>(obj->m_objectType) });
+        else map.add(thing);
         if (auto name = modePortalName(obj->m_objectType)) modes.push_back({ pos.x, name });
     }
     map.build();
@@ -204,12 +206,40 @@ LevelMap Bot::scan(PlayLayer* layer) {
     return map;
 }
 
+// Saws are round, slopes are triangles and turned spikes are tilted. Seen as plain
+// boxes, they would close gaps that are really open.
+void Bot::readShape(GameObject* obj, Thing& thing) {
+    if (thing.kind == Kind::Hazard && obj->m_objectRadius > 0.f) {
+        thing.radius = (thing.maxX - thing.minX) / 2.f;
+        return;
+    }
+    if (thing.kind != Kind::Solid && thing.kind != Kind::Hazard) return;
+    if (obj->m_objectType == GameObjectType::Slope) {
+        bool const floor = obj->slopeFloorTop(), rises = obj->m_slopeUphill;
+        float const l = thing.minX, r = thing.maxX, d = thing.minY, u = thing.maxY;
+        thing.slope = floor ? 1 : -1;
+        thing.corners = 3;
+        thing.at[0] = { l, rises ? d : u }; // the surface goes from the first to the second
+        thing.at[1] = { r, rises ? u : d };
+        thing.at[2] = { rises == floor ? r : l, floor ? d : u };
+        if (obj->m_slopeIsHazard) thing.kind = Kind::Hazard;
+        return;
+    }
+    if (!obj->m_shouldUseOuterOb || !obj->m_orientedBox) return;
+    auto& box = obj->m_orientedBox->m_corners;
+    for (auto& p : box) {
+        if (p.x < thing.minX - 3.f || p.x > thing.maxX + 3.f || p.y < thing.minY - 3.f || p.y > thing.maxY + 3.f) return;
+    }
+    thing.corners = 4;
+    for (int i = 0; i < 4; i++) thing.at[i] = { box[i].x, box[i].y };
+}
+
 // Reads where the moving objects near the player are, and how fast they go.
 void Bot::findMoving(View const& view, std::vector<Thing>& out) {
     constexpr float AROUND = 420.f;
     for (auto& m : m_moving) {
         float const x = static_cast<float>(m.object->m_positionX);
-        if (std::abs(x - view.x) > AROUND + m.left + m.right) continue;
+        if (std::abs(x - view.x) > AROUND + m.shape.maxX - m.shape.minX) continue;
         float const y = static_cast<float>(m.object->m_positionY);
         int const ticks = view.tick - m.lastTick;
         bool const known = ticks > 0 && ticks <= 12;
@@ -222,13 +252,31 @@ void Bot::findMoving(View const& view, std::vector<Thing>& out) {
 
         float const sx = m.scaleX != 0.f ? std::abs(m.object->getScaleX() / m.scaleX) : 1.f;
         float const sy = m.scaleY != 0.f ? std::abs(m.object->getScaleY() / m.scaleY) : 1.f;
-        Thing thing{ m.kind, x - m.left * sx, y - m.down * sy, x + m.right * sx, y + m.up * sy };
+        Thing thing = m.shape;
+        thing.minX *= sx; thing.maxX *= sx;
+        thing.minY *= sy; thing.maxY *= sy;
+        thing.radius *= std::max(sx, sy);
+        if (thing.corners) {
+            float const turned = -CC_DEGREES_TO_RADIANS(m.object->getRotation() - m.turn), c = std::cos(turned), s = std::sin(turned);
+            bool const turning = std::abs(turned) > .01f && !thing.slope;
+            float left = 1e9f, right = -1e9f, down = 1e9f, up = -1e9f;
+            for (int i = 0; i < thing.corners; i++) {
+                auto& [px, py] = thing.at[i];
+                px *= sx;
+                py *= sy;
+                if (turning) std::tie(px, py) = std::pair{ px * c - py * s, px * s + py * c };
+                left = std::min(left, px); right = std::max(right, px);
+                down = std::min(down, py); up = std::max(up, py);
+            }
+            thing.minX = left; thing.maxX = right;
+            thing.minY = down; thing.maxY = up;
+        }
+        thing.shift(x, y);
         // A jump this big is a teleport, not a speed.
         if (std::abs(vx) < 10.f && std::abs(vy) < 10.f) {
             thing.vx = vx;
             thing.vy = vy;
         }
-        thing.type = static_cast<int>(m.object->m_objectType);
         out.push_back(thing);
     }
 }

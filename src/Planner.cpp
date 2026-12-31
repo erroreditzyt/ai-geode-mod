@@ -175,13 +175,18 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
             auto& t = things[i];
             float const mx = t.vx * time, my = t.vy * time;
             float extra = t.kind == Kind::Hazard || (wave && t.kind == Kind::Solid) ? style.margin : 0.f;
-            if (x + size + extra * .5f <= t.minX + mx || x - size - extra * .5f >= t.maxX + mx) continue;
+            if (!t.hits(x - mx, b.y - my, size + extra * .5f, size + extra)) continue;
             float const low = t.minY + my, high = t.maxY + my;
-            if (b.y + size + extra <= low || b.y - size - extra >= high) continue;
             switch (t.kind) {
                 case Kind::Hazard: return 1;
                 case Kind::Solid:
                     if (wave) return 1;
+                    if (t.slope && (t.slope > 0) == (up > 0.f || (v.mode != Mode::Cube && oldY > t.midY() + my))) {
+                        float const l = t.surface(x - mx - size), r = t.surface(x - mx + size);
+                        if (t.slope > 0) land(std::max(l, r) + my + size);
+                        else land(std::min(l, r) + my - size);
+                        break;
+                    }
                     if (oldY - size >= high - 9.f - std::abs(t.vy) && (up > 0.f || v.mode != Mode::Cube)) land(high + size);
                     else if (oldY + size <= low + 9.f + std::abs(t.vy) && (up < 0.f || v.mode != Mode::Cube)) land(low - size);
                     else return 1;
@@ -245,8 +250,8 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                 uint64_t code = s.done ? 1 : 0;
                 for (int b = 0; b < bodies; b++) {
                     auto& at = s.body[b];
-                    code = code * 1000003u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.y / (flying ? 3.f : .5f))) + 4096);
-                    code = code * 4099u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.dy / (flying ? .12f : .02f))) + 1024);
+                    code = code * 1000003u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.y / (style.fine ? .75f : flying ? 3.f : .5f))) + 4096);
+                    code = code * 4099u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.dy / (style.fine ? .03f : flying ? .12f : .02f))) + 1024);
                     code = code * 16u + at.flip * 8u + at.ground * 4u + static_cast<unsigned>(at.wait & 3);
                     code = code * 2u + at.thrown;
                 }
@@ -255,7 +260,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
             }
         }
         if (next.empty()) break;
-        if (size_t const most = flying ? MOST_STATES : MOST_STATES_ON_GROUND; next.size() > most) {
+        if (size_t const most = flying && !style.fine ? MOST_STATES : MOST_STATES_ON_GROUND; next.size() > most) {
             std::shuffle(next.begin(), next.end(), rng);
             next.resize(most);
         }

@@ -76,6 +76,7 @@ public:
     }
     int bestTick() const { return m_bestDeath; }
     int tries() const { return m_tries; }
+    int corrected() const { return m_corrected; } // things that were less dangerous than they looked
     int stuckLevel() const { return m_stage; }
     bool thinking() const { return m_thinking; } // false = it still has to guess here
     int repairs() const { return m_repairs; }
@@ -136,13 +137,14 @@ private:
     std::vector<uint8_t> m_idea; // what the planner wants to click, from m_ideaTick on
     int m_ideaTick = 0, m_ideaUntil = 0;
     bool m_thinking = false;
+    int m_firstDeath = 0;   // the tick it expects to die on, if it sees no way through
     int m_firstIdea = -1; // 1 = the planner saw a way through, 0 = it saw none, -1 = not asked
     std::vector<float> m_bestPath, m_currentPath; // height at every tick
     // A longer run that broke somewhere. The part after the break is still worth following.
     std::vector<uint8_t> m_guide;
     std::vector<float> m_guidePath;
     int m_proven = 0;  // the best run was seen working from 0% up to here
-    int m_repairs = 0;
+    int m_repairs = 0, m_corrected = 0;
     bool m_fromStart = true;
     int m_bestDeath = 0;
     static constexpr int NEVER = 1 << 30;
@@ -170,6 +172,7 @@ private:
     void forEachIn(View const& view, float fromX, float toX, Func&& func);
     void lookAround(View const& view);
     void watch(View const& view, bool lastHold);
+    void trustGame(View const& view);
     void randomClicks(int tick);
     int nudgeClicks(int from);
     void remember(View const& view);

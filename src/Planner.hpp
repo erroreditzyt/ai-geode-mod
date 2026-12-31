@@ -19,6 +19,7 @@ public:
         int horizon = 110;   // how many ticks to think ahead
         int step = 4;        // ticks between decisions while flying
         float margin = 4.f;  // distance to keep from spikes and walls
+        bool fine = false;   // tell apart paths that are very close together
         float noise = .5f;   // how often to prefer another path that also works
     };
 

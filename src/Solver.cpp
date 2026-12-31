@@ -209,10 +209,7 @@ void Solver::forEachIn(View const& v, float fromX, float toX, Func&& func) {
     for (auto t : m_moving) {
         float const x = std::clamp(v.x, t.minX, t.maxX);
         float const ticks = (std::min(std::abs(x - v.x) / speed, 240.f)) * m_plan.foresee + static_cast<float>(age);
-        t.minX += t.vx * ticks;
-        t.maxX += t.vx * ticks;
-        t.minY += t.vy * ticks;
-        t.maxY += t.vy * ticks;
+        t.shift(t.vx * ticks, t.vy * ticks);
         if (t.maxX >= fromX && t.minX <= toX) func(t);
     }
 }
@@ -246,7 +243,7 @@ bool Solver::steer(View const& v) {
         float at = v.x + (v.dx < 0.f ? -m_plan.look : m_plan.look);
         std::vector<Gap> walls;
         forEachIn(v, at - 10.f, at + 10.f, [&](Thing const& t) {
-            if (t.kind == Kind::Solid || t.kind == Kind::Hazard) walls.push_back({ t.minY, t.maxY });
+            if (t.kind == Kind::Solid || t.kind == Kind::Hazard) { auto [low, high] = t.span(at - 10.f, at + 10.f); walls.push_back({ low, high }); }
         });
         auto gaps = LevelMap::openGaps(std::move(walls), v.floorY, v.ceilY);
         std::erase_if(gaps, [&](Gap const& g) { return g.size() < need; });
@@ -293,6 +290,22 @@ bool Solver::steer(View const& v) {
     }
 }
 
+// Still alive while touching something that should have killed it? Then it is
+// smaller than it looks (or harmless), and the planner should know.
+void Solver::trustGame(View const& v) {
+    for (int i = 0; i < (v.dual ? 2 : 1); i++) {
+        bool const mini = i ? v.mini2 : v.mini, wave = (i ? v.mode2 : v.mode) == Mode::Wave;
+        float const size = (mini ? 9.f : 15.f) / (wave ? 3.f : 1.f), y = i ? v.y2 : v.y;
+        m_map.change(v.x - 15.f, v.x + 15.f, [&](Thing& t) {
+            if (t.kind != Kind::Hazard && !(wave && t.kind == Kind::Solid)) return;
+            if (!t.hits(v.x, y, size - .3f, size - .3f)) return;
+            while (t.trim < 16.f && t.hits(v.x, y, size, size)) t.trim += .5f;
+            m_corrected++;
+            m_hopeless = NEVER; // look at it again with this in mind
+        });
+    }
+}
+
 // Lets the planner learn from what just happened, and tells it about orbs and pads.
 void Solver::watch(View const& v, bool lastHold) {
     Thing found[2];
@@ -306,6 +319,7 @@ void Solver::watch(View const& v, bool lastHold) {
             touching[i] = &found[i];
         }
     };
+    trustGame(v);
     m_map.forEachIn(v.x - 15.f, v.x + 15.f, look);
     if (m_lookup) for (auto& t : m_moving) look(t);
     m_planner.watch(v, lastHold, touching);
@@ -463,8 +477,7 @@ bool Solver::think(View const& v, bool& hold) {
             lookAround(v);
             float const age = static_cast<float>(v.tick - m_movingTick);
             for (auto t : m_moving) { // where it is now; the planner moves it along
-                t.minX += t.vx * age; t.maxX += t.vx * age;
-                t.minY += t.vy * age; t.maxY += t.vy * age;
+                t.shift(t.vx * age, t.vy * age);
                 t.vx *= m_plan.foresee; t.vy *= m_plan.foresee;
                 if (t.maxX >= from - 60.f && t.minX <= to + 60.f) around.push_back(t);
             }
@@ -475,15 +488,21 @@ bool Solver::think(View const& v, bool& hold) {
             // Too careful to fit through? Look again with no room to spare.
             auto tight = m_plan.style;
             tight.margin = 0.f;
-            tight.step = std::max(1, tight.step / 2);
+            tight.fine = true;
+            tight.step = chance(.5f) ? 1 : std::max(1, tight.step / 2);
+            tight.horizon = std::min(tight.horizon, 100);
             std::vector<uint8_t> other;
             int const more = m_planner.plan(v, last, around, tight, m_rng, other);
-            if (more > lived) { lived = more; m_idea = std::move(other); }
+            if (more > lived || more >= tight.horizon - tight.step) { lived = more; m_idea = std::move(other); }
         }
         m_ideaTick = v.tick;
-        if (m_firstIdea < 0) m_firstIdea = lived >= m_plan.style.horizon * 3 / 4;
-        // No way out: rather believe the first part than nothing at all.
-        m_ideaUntil = v.tick + std::clamp(lived / 3, 1, isFlying(v.mode) ? 12 : 24);
+        if (m_firstIdea < 0) {
+            m_firstIdea = lived >= std::min(m_plan.style.horizon, 100) * 3 / 4;
+            m_firstDeath = v.tick + lived;
+        }
+        // No way out even after a close look: play it to the end instead of thinking about it at every tick.
+        bool const doomed = lived < std::min(m_plan.style.horizon, 100) * 3 / 4;
+        m_ideaUntil = v.tick + (doomed ? std::max(4, lived - 4) : std::clamp(lived / 3, 1, isFlying(v.mode) ? 12 : 24));
         if (lived == 0) { m_ideaUntil = v.tick + 4; return false; }
         at = 0;
     }
@@ -509,7 +528,8 @@ void Solver::onDeath(int tick) {
         m_runs.emplace_back(m_current.begin() + m_spotBase, m_current.end());
         m_foundSpot = false;
     }
-    if (m_firstIdea == 0 && m_plan.spot < 0 && !m_plan.nudged && m_plan.rejoin == NEVER) m_hopeless = std::min(m_hopeless, m_plan.pivot);
+    // The best run may already have got through where it saw no way: then it was wrong.
+    if (m_firstIdea == 0 && m_firstDeath + 6 >= m_bestDeath && m_plan.spot < 0 && !m_plan.nudged && m_plan.rejoin == NEVER) m_hopeless = std::min(m_hopeless, m_plan.pivot);
     bool const better = tick > m_bestDeath;
     bool const progress = tick > m_record;
     m_record = std::max(m_record, tick);

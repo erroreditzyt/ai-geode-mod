@@ -1,3 +1,8 @@
+# 1.9.0
+- Sees real shapes: saws are round, slopes are triangles and turned spikes are tilted. Before, they were all boxes, which closed gaps that are open. Helps most in wave
+- Takes a much finer look in tight spots
+- If it touches something and lives, it remembers that this is less dangerous than it looks
+
 # 1.8.0
 - Learns what every orb and jump pad does, and plans with them
 - When it can see that there is no way out, it goes further back right away instead of trying the same spot again

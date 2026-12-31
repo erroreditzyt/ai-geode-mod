@@ -49,7 +49,7 @@ struct Sim {
         if (!hold) s.boost = 0;
         int res = 0; float r = s.mode == Mode::Wave ? 5 : 15;
         auto touch = [&](Thing const& t) {
-            if (s.x + r <= t.minX || s.x - r >= t.maxX || s.y + r <= t.minY || s.y - r >= t.maxY) return;
+            if (!t.hits(s.x, s.y, r, r)) return;
             if (t.kind == Kind::Hazard || (t.kind == Kind::Solid && s.mode == Mode::Wave)) { res = 1; return; }
             if (t.kind == Kind::Orb && s.buffer && !ground) { s.vy = t.type == 1 ? 440 : 610; s.buffer = false; return; }
             if (t.kind == Kind::Pad) { s.vy = 860; padded = true; return; }
@@ -78,6 +78,7 @@ uint32_t seed = 7; // of the solver
 
 bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
     map.build(); Solver solver; solver.begin(map, seed);
+    if (getenv("BOXES")) { LevelMap plain; for (auto t : map.things()) { t.radius = 0; t.corners = t.slope = 0; plain.add(t); } plain.build(); solver.begin(plain, seed); } // how it was before 1.9.0
     Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.movers = movers; std::vector<Sim::S> saves;
     if (live && !movers.empty()) solver.setLookup([&](View const& v, std::vector<Thing>& out) {
         for (auto& m : movers) if (std::abs(m.thing.minX - v.x) < 420) {
@@ -164,6 +165,19 @@ int main(int argc, char** argv) {
     { LevelMap m; corridor(m, 500, 9000, 75, 24); for (float x = 9400; x < 15000; x += r(170, 420)) { spike(m, x); if (rng() % 2) spike(m, x + 30); } corridor(m, 15500, 22000, 75, 24);
       ok &= run("long mixed, bad saves", m, 22500, { { 300, Mode::Ship }, { 9150, Mode::Cube }, { 15200, Mode::Ship } }, 40000, true); }
     { LevelMap m; corridor(m, 500, 16000, 46, 34); ok &= run("long wave, bad saves", m, 16500, { { 300, Mode::Wave } }, 40000, true); }
+    // Round saws and slopes: as plain boxes these would leave no way through.
+    auto saw = [](LevelMap& m, float x, float y, float r) { Thing t{ Kind::Hazard, x - r, y - r, x + r, y + r }; t.radius = r; m.add(t); };
+    for (Mode mode : { Mode::Wave, Mode::Ship }) {
+        LevelMap m; float gap = mode == Mode::Wave ? 24 : 46, y = 150;
+        for (float x = 600; x < 6000; x += 75) { y = std::clamp(y + r(-28, 28), 90.f, 210.f); saw(m, x, y - gap - 38, 38); saw(m, x + 37, y + gap + 38, 38); m.add({ Kind::Hazard, x - 38, 0, x + 38, y - gap - 40 }); m.add({ Kind::Hazard, x, y + gap + 40, x + 75, 300 }); }
+        if (furthest(m, 6500, { { 300, mode } }) < 0) ok &= run(mode == Mode::Wave ? "saws, wave" : "saws, ship", m, 6500, { { 300, mode } }, 20000); }
+    { LevelMap m; float y = 150; bool up = true;
+      for (float x = 600; x < 6000; x += 60) { if (y > 200) up = false; if (y < 100) up = true; if (rng() % 4 == 0) up = !up; float to = std::clamp(y + (up ? 60.f : -60.f), 70.f, 230.f); if (std::abs(to - y) < 59) { up = !up; to = y + (up ? 60.f : -60.f); }
+          float lo = std::min(y, to), hi = std::max(y, to); constexpr float G = 24;
+          Thing f{ Kind::Solid, x, lo - G, x + 60, hi - G }; f.slope = 1; f.corners = 3; f.at = { { { x, y - G }, { x + 60, to - G }, { up ? x + 60 : x, lo - G } } }; m.add(f); m.add({ Kind::Solid, x, 0, x + 60, lo - G });
+          Thing c{ Kind::Solid, x, lo + G, x + 60, hi + G }; c.slope = -1; c.corners = 3; c.at = { { { x, y + G }, { x + 60, to + G }, { up ? x : x + 60, hi + G } } }; m.add(c); m.add({ Kind::Solid, x, hi + G, x + 60, 300 });
+          y = to; }
+      if (furthest(m, 6500, { { 300, Mode::Wave } }) < 0) ok &= run("slopes, wave", m, 6500, { { 300, Mode::Wave } }, 20000); }
     auto spikes = [&](LevelMap& m, int most) { for (float x = 600; x < 6000; x += r(190, 420)) { int n = 1 + rng() % most; for (int i = 0; i < n; i++) spike(m, x + i * 30); } };
     { LevelMap m; spikes(m, 3); // the low ceilings only fit a short robot jump
       for (float x = 6300; x < 8000; x += 420) { spike(m, x); m.add({ Kind::Hazard, x - 60, 95, x + 90, 300 }); }

@@ -57,8 +57,8 @@ private:
     // so these are looked at again and again while playing.
     struct Moving {
         GameObject* object;
-        bot::Kind kind;
-        float left, right, down, up; // size around its position
+        bot::Thing shape; // around its position
+        float turn;       // rotation when it was measured
         float scaleX, scaleY;        // scale when it was measured
         float lastX = 0.f, lastY = 0.f;
         int lastTick = -1000;
@@ -103,6 +103,7 @@ private:
 
     void start(PlayLayer* layer);
     void stop(PlayLayer* layer, char const* message, geode::NotificationIcon icon);
+    void readShape(GameObject* object, bot::Thing& thing);
     bot::LevelMap scan(PlayLayer* layer);
     void beginPhase(PlayLayer* layer, Phase phase);
     void restart(PlayLayer* layer);
