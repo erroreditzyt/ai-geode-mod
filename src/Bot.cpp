@@ -348,6 +348,7 @@ void Bot::start(PlayLayer* layer) {
     m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
     m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = m_judgedAt = m_shifted = m_lastShift = 0;
     m_putRight = true;
+    for (auto& worst : m_worstLoad) worst = 0.0;
     m_poses.clear();
 
     this->levelKey(layer);
@@ -482,6 +483,10 @@ void Bot::restart(PlayLayer* layer) {
     }
     if (search && !m_exact && m_putRight && !m_poses.empty() && m_poses.size() == m_solver.checkpointCount()) {
         auto& pose = m_poses.back();
+        auto const at = layer->m_player1->getPosition();
+        double const off4[4] = { std::abs(at.x - pose.first.position.x), std::abs(at.y - pose.first.position.y),
+            std::abs(layer->m_player1->m_yVelocity - pose.first.speedY), std::abs(layer->m_player1->m_fallSpeed - pose.first.fallSpeed) };
+        for (int i = 0; i < 4; i++) m_worstLoad[i] = std::max(m_worstLoad[i], off4[i]);
         bool off = pose.first.apply(layer->m_player1);
         if (pose.dual && layer->m_player2 && pose.second.apply(layer->m_player2)) off = true;
         if (off && m_wrongLoads++ == 0) log::info("Checkpoints load slightly wrong here, putting the player right");
@@ -783,7 +788,7 @@ void Bot::copyReport(PlayLayer* layer) {
         "Auto Clear {} report\nlevel {} ({}) length {:.0f} best {:.2f}% phase {}{}\nwrong loads {} failed checks {} parts {} learning power {}\n{}\n{}",
         Mod::get()->getVersion().toVString(), std::string(level->m_levelName), level->m_levelID.value(), layer->m_levelLength, m_bestPercent,
         static_cast<int>(m_phase), m_exact ? " exact" : "", m_wrongLoads, m_failedReplays, m_partsPerTick,
-        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nput right {} shifted {} by {}", m_putRight, m_shifted, m_lastShift)
+        Mod::get()->getSettingValue<int64_t>("search-power"), m_summary, m_solver.report() + fmt::format("\nput right {} shifted {} by {} loads off by x {:.3f} y {:.3f} speed {:.3f} fall {:.3f}", m_putRight, m_shifted, m_lastShift, m_worstLoad[0], m_worstLoad[1], m_worstLoad[2], m_worstLoad[3])
     );
     (void)file::writeString(Mod::get()->getSaveDir() / "report.txt", text);
     bool const copied = clipboard::write(text);

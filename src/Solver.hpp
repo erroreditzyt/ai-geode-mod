@@ -50,6 +50,7 @@ public:
         m_best = m_current;
         m_bestModes = m_currentModes;
         m_bestPath = m_currentPath;
+        m_bestX = m_currentX;
         m_bestDeath = static_cast<int>(m_best.size());
     }
 
@@ -62,12 +63,14 @@ public:
         m_best = std::move(run);
         m_bestModes.assign(m_best.size(), Mode::Cube);
         m_bestPath.assign(m_best.size(), NOWHERE);
+        m_bestX.assign(m_best.size(), NOWHERE);
         m_bestDeath = static_cast<int>(m_best.size());
     }
     void noteReplay(View const& view) {
         if (view.tick >= static_cast<int>(m_best.size())) return;
         m_bestModes[view.tick] = view.mode;
         m_bestPath[view.tick] = view.y;
+        m_bestX[view.tick] = view.x;
         watch(view, view.tick > 0 && m_best[view.tick - 1]);
     }
 
@@ -97,6 +100,7 @@ public:
     int corrected() const { return m_corrected; } // things that were less dangerous than they looked
     int stuckLevel() const { return m_stage; }
     bool thinking() const { return m_thinking; } // false = it still has to guess here
+    bool distrusts() const { return m_distrust; }
     int wrongStarts() const { return m_wrongStarts; } // checkpoints that did not work
     int repairs() const { return m_repairs; }
     bool repairing() const { return !m_guide.empty(); }
@@ -162,6 +166,14 @@ private:
     int m_lostGate = -1, m_lostTries = 0;
     int m_doubtTick = -1, m_doubts = 0; // the run died too early from 0%: once can be bad luck
     int m_unlucky = 0;       // how often it worked again after that
+    // Fixes found from checkpoints kept failing from 0%: only use them to look around at
+    // really hard spots, and find everything else from 0%.
+    bool m_distrust = false;
+    int m_distrustAt = 0, m_repairedAt = -1000, m_sameSpot = 0;
+    int m_trueTries = 0; // so many tries from 0% are left to make the last fix work for real
+    bool usesCheckpoints() const { return !m_distrust || (m_trueTries <= 0 && (m_stage >= 1 || m_stageTries > 50)); }
+    std::vector<float> m_bestX, m_currentX; // position at every tick, to notice shifted checkpoints
+    float m_worstDrift = 0.f;
     int m_wall = 0, m_wallStage = 0; // the hardest spot so far and how far back it was looking there
     std::vector<uint8_t> m_gateOff; // gates that turned out not to matter
     void checkRoute(View const& view);

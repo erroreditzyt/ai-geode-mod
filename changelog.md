@@ -1,3 +1,9 @@
+# 1.14.0
+- Fixed repairing the same spot hundreds of times: a fix that keeps failing from 0% is now looked for from 0%, not from a checkpoint
+- Repairing the same spot again looks further back each time
+- Keeps the newest fix as its guide instead of the old broken part
+- Notices checkpoints that load too far forward or back, not only too high or low
+
 # 1.13.0
 - Fixed throwing away good checkpoints because they were compared with an old path, which made it start from 0% again and again
 - Lines up its clicks when a checkpoint comes back at another tick

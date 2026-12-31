@@ -87,6 +87,7 @@ private:
     struct Poses { Pose first, second; bool dual; };
     std::vector<Poses> m_poses;
     int m_wrongLoads = 0;
+    double m_worstLoad[4] = {}; // x, y, speed and fall speed: how far off they came back at most
     int m_shifted = 0, m_lastShift = 0; // checkpoints that came back at another tick
     bool m_putRight = true; // switched when checkpoints keep failing
     int m_judgedAt = 0;

@@ -100,6 +100,7 @@ struct Sim {
 
 uint32_t seed = 7; // of the solver
 bool lagging = false;
+bool sideways = false;
 float roughness = 1.f; // how wrong bad checkpoints are
 
 bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
@@ -125,7 +126,10 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         else sim.s = saves.empty() ? Sim::S{} : saves.back();
         if (drift && !exact && !saves.empty()) { // a checkpoint that loads slightly wrong, always in the same way
             float const way = base * 7919 % 2 ? 1.f : -1.f;
+            if (sideways) sim.s.x += way * 3.f; else // only forwards or back: the height still looks right
+            {
             sim.s.y += .3f * way * roughness; if (std::abs(sim.s.vy) > 1.f) sim.s.vy += 8.f * way;
+            }
         }
         sim.late = drift && !exact && !saves.empty() && roughness > 5.f && base % 4 < 2; // half of them also take clicks one tick late
         solver.startTry(); int res = 0;
@@ -205,6 +209,12 @@ int main(int argc, char** argv) {
     { LevelMap m; corridor(m, 500, 9000, 110, 20); for (float x = 9600; x < 13000; x += r(190, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); } // it has to guess at the end
       ok &= run("late robot, awful saves", m, 13500, { { 300, Mode::Ship }, { 9150, Mode::Robot } }, 40000, true); }
     roughness = 1.f;
+    sideways = true; // like Stereo Madness in the real game: a fix that works from a checkpoint fails from 0%
+    { LevelMap m; for (float x = 600; x < 22000; x += r(170, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); }
+      if (furthest(m, 22500, {}) < 0) ok &= run("cube, shifted saves", m, 22500, {}, 40000, true); else std::puts("(cube, shifted saves cannot be beaten)"); }
+    { LevelMap m; corridor(m, 500, 9000, 110, 20); for (float x = 9600; x < 13000; x += r(190, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); }
+      ok &= run("robot, shifted saves", m, 13500, { { 300, Mode::Ship }, { 9150, Mode::Robot } }, 40000, true); }
+    sideways = false;
     // Round saws and slopes: as plain boxes these would leave no way through.
     auto saw = [](LevelMap& m, float x, float y, float r) { Thing t{ Kind::Hazard, x - r, y - r, x + r, y + r }; t.radius = r; m.add(t); };
     for (Mode mode : { Mode::Wave, Mode::Ship }) {
