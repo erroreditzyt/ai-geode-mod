@@ -30,8 +30,8 @@ F6 does the same as the first button. If the level gets updated, the old saves a
 | Step | What happens |
 | --- | --- |
 | Scan | Reads every spike, block, orb, pad and portal, and lists the gamemodes in order. |
-| Learn | Plays the level with GD's own physics, one tick (1/240 s) at a time. After a death it goes back a bit and tries other clicks there. Ship, wave, UFO and swing steer toward the gaps found by the scan. In dual sections it watches both players. Moving objects are followed live, and it aims for where they will be. At a hard part it remembers many different heights and speeds and goes on from each of them. |
-| Check | Replays the full run from 0%. If it dies, it keeps the good part and goes on learning. |
+| Learn | Plays the level with GD's own physics, one tick (1/240 s) at a time. It watches how high it jumps and how fast it climbs, then thinks about a second ahead and picks clicks that should get through (robot and spider still guess). After a death it goes back a bit and tries something else there. In dual sections it watches both players. Moving objects are followed live, and it aims for where they will be. At a hard part it remembers many different heights and speeds and goes on from each of them. |
+| Check | Replays the full run from 0%. If it dies, it fixes that spot and uses the rest of the old run as a guide. Checkpoints can load slightly wrong, so while learning it also starts from 0% now and then. |
 | Play | Plays the run at normal speed. |
 
 ## Safe mode
@@ -52,13 +52,14 @@ Push to GitHub, open the **Actions** tab, and download **Build Output** from the
 To test only the solver (no Geometry Dash needed):
 
 ```
-g++ -std=c++23 -O2 -Isrc tests/solver_test.cpp src/Solver.cpp -o solver_test && ./solver_test
+g++ -std=c++23 -O2 -Isrc tests/solver_test.cpp src/Solver.cpp src/Planner.cpp -o solver_test && ./solver_test
 ```
 
 ## Files
 
 - `src/LevelMap.hpp`: what the scan found
 - `src/Solver.cpp`: decides which clicks to try
+- `src/Planner.cpp`: learns how the player moves and looks ahead
 - `src/Macro.hpp`: writes the `.gdr2` file
 - `src/Bot.cpp`: connects the solver to the game
 - `src/main.cpp`: hooks and safe mode

@@ -1,3 +1,12 @@
+# 1.7.0
+- Common sense: the bot learns how high it jumps and how fast it climbs, then looks ahead and picks clicks that get through instead of guessing
+- No more falling from 85% back to 50%: when a run breaks, only the broken spot is fixed and the rest is kept as a guide
+- Fixed getting stuck forever on a "best run" that only worked from a checkpoint
+- Fixed trying the same small spot again and again without going further back
+- Puts the player right when a checkpoint loads slightly wrong
+- Stopping the bot while the level is being won no longer restarts the level
+- Moving objects are aimed at more precisely
+
 # 1.6.0
 - Moving objects: the bot follows them live and aims for where they will be
 - Objects that triggers switch on, off or scale are followed too

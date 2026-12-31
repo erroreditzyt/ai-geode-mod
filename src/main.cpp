@@ -10,7 +10,8 @@ using namespace geode::prelude;
 
 $execute {
     listenForKeybindSettingPresses("toggle-key", [](Keybind const&, bool down, bool repeat, double) {
-        if (down && !repeat && PlayLayer::get()) Bot::get().requestToggle();
+        auto layer = PlayLayer::get();
+        if (down && !repeat && layer) Bot::get().requestToggle(layer);
     });
 }
 
@@ -135,7 +136,7 @@ class $modify(BotPauseLayer, PauseLayer) {
     };
 
     void onAutoClear(CCObject*) {
-        Bot::get().requestToggle();
+        if (auto layer = PlayLayer::get()) Bot::get().requestToggle(layer);
         this->onResume(nullptr);
     }
 

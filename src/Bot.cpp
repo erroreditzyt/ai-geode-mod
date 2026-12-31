@@ -232,6 +232,28 @@ void Bot::findMoving(View const& view, std::vector<Thing>& out) {
     }
 }
 
+void Bot::requestToggle(PlayLayer* layer) {
+    if (m_phase == Phase::Finish || layer->m_levelEndAnimationStarted || layer->m_hasCompletedLevel) {
+        Notification::create("Auto Clear: the level is already beaten", NotificationIcon::Info)->show();
+        return;
+    }
+    m_toggle = true;
+}
+
+Bot::Pose Bot::Pose::of(PlayerObject* player) {
+    return { player->getPosition(), player->m_yVelocity, player->m_fallSpeed };
+}
+
+bool Bot::Pose::apply(PlayerObject* player) const {
+    auto const now = player->getPosition();
+    bool const moved = now.x != position.x || now.y != position.y;
+    bool const off = moved || player->m_yVelocity != speedY || player->m_fallSpeed != fallSpeed;
+    if (moved) player->setPosition(position);
+    player->m_yVelocity = speedY;
+    player->m_fallSpeed = fallSpeed;
+    return off;
+}
+
 void Bot::start(PlayLayer* layer) {
     if (layer->m_isPlatformer) {
         Notification::create("Auto Clear does not work on platformer levels", NotificationIcon::Error)->show();
@@ -249,7 +271,8 @@ void Bot::start(PlayLayer* layer) {
     m_wasPractice = layer->m_isPracticeMode;
     m_twoPlayer = layer->m_levelSettings->m_twoPlayerMode;
     m_exact = Mod::get()->getSettingValue<bool>("exact-mode");
-    m_failedReplays = m_idleSteps = 0;
+    m_failedReplays = m_furthestReplay = m_failedPlays = m_idleSteps = m_wrongLoads = 0;
+    m_poses.clear();
 
     this->levelKey(layer);
     m_solver.begin(this->scan(layer), 12345u);
@@ -291,6 +314,7 @@ void Bot::beginPhase(PlayLayer* layer, Phase phase) {
     // Checkpoints only exist in practice mode. Final runs use normal mode.
     bool const practice = phase == Phase::Search;
     if (layer->m_isPracticeMode != practice) {
+        m_poses.clear(); // leaving practice mode deletes the checkpoints
         m_internal = true;
         layer->togglePracticeMode(practice);
         m_internal = false;
@@ -372,6 +396,14 @@ void Bot::restart(PlayLayer* layer) {
     layer->resetLevel();
     m_internal = false;
 
+    m_poses.resize(std::min(m_poses.size(), m_solver.checkpointCount()));
+    if (search && !m_exact && !m_poses.empty() && m_poses.size() == m_solver.checkpointCount()) {
+        auto& pose = m_poses.back();
+        bool off = pose.first.apply(layer->m_player1);
+        if (pose.dual && layer->m_player2 && pose.second.apply(layer->m_player2)) off = true;
+        if (off && m_wrongLoads++ == 0) log::info("Checkpoints load slightly wrong here, putting the player right");
+    }
+
     layer->m_isTestMode = true;
     layer->m_extraDelta = 0.0;
     GameToolbox::fast_srand(1); // random triggers do the same thing every time
@@ -390,6 +422,9 @@ void Bot::placeCheckpoint(PlayLayer* layer) {
         layer->markCheckpoint();
         m_internal = false;
         if (layer->m_checkpointArray->count() != before + 1) return;
+        m_poses.resize(m_solver.checkpointCount());
+        bool const dual = layer->m_gameState.m_isDualMode && layer->m_player2;
+        m_poses.push_back({ Pose::of(layer->m_player1), Pose::of(dual ? layer->m_player2 : layer->m_player1), dual });
     }
     m_solver.checkpointPlaced(m_tick);
 }
@@ -433,19 +468,21 @@ void Bot::onTick(GJBaseGameLayer* layer) {
 
     auto& best = m_solver.best();
     bool down = false;
+    // Everything but the cube has a floor and a ceiling.
+    bool const bounded = view.dual || (view.mode != Mode::Cube && view.mode != Mode::Robot);
+    if (bounded) {
+        view.floorY = layer->getMinPortalY();
+        view.ceilY = layer->getMaxPortalY();
+    }
+    if (!bounded || view.ceilY - view.floorY < 30.f) {
+        view.floorY = pos.y - 300.f;
+        view.ceilY = pos.y + 300.f;
+    }
     if (m_phase == Phase::Search && m_tick >= m_solver.baseTick()) {
-        if (isFlying(view.mode) || (view.dual && isFlying(view.mode2))) {
-            view.floorY = layer->getMinPortalY();
-            view.ceilY = layer->getMaxPortalY();
-            if (view.ceilY - view.floorY < 30.f) {
-                view.floorY = pos.y - 300.f;
-                view.ceilY = pos.y + 300.f;
-            }
-        }
         down = m_solver.decide(view);
     } else {
         down = m_tick < static_cast<int>(best.size()) && best[m_tick];
-        m_solver.noteMode(m_tick, view.mode);
+        m_solver.noteReplay(view);
     }
     this->hold(layer, down);
     m_tick++;
@@ -511,7 +548,17 @@ bool Bot::stepOnce(PlayLayer* layer, std::function<void(float)> const& step) {
             log::info("Replay died at tick {}", m_tick - 1);
             m_solver.onReplayDeath(m_tick - 1);
             m_bestPercent = layer->getCurrentPercent();
-            if (!m_resuming && ++m_failedReplays >= 3) m_exact = true;
+            // Only give up on checkpoints when the checks stop getting further.
+            if (m_tick > m_furthestReplay + 60) {
+                m_furthestReplay = m_tick;
+                m_failedReplays = 0;
+            } else if (!m_resuming && ++m_failedReplays >= 6) {
+                m_exact = true;
+            }
+            if (m_phase == Phase::Play && ++m_failedPlays >= 5) {
+                this->stop(layer, "Auto Clear: this level plays differently every time", NotificationIcon::Error);
+                return false;
+            }
             m_resuming = false;
             this->beginPhase(layer, Phase::Search);
         }
@@ -572,8 +619,8 @@ void Bot::updateLabel(PlayLayer* layer) {
     switch (m_phase) {
         case Phase::Search:
             text = fmt::format(
-                "Auto Clear: learning{}\nTry {}   Now {:.1f}%   Best {:.2f}%   {}\n{}",
-                m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_bestPercent,
+                "Auto Clear: {}{}\nTry {}   Now {:.1f}%   Best {:.2f}%   {}\n{}",
+                m_solver.repairing() ? "fixing a spot that broke" : "learning", m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_bestPercent,
                 m_solver.stuckLevel() ? fmt::format("Hard part, level {} ({} spots)", m_solver.stuckLevel(), m_solver.spotCount()) : "",
                 m_summary
             );
@@ -620,7 +667,7 @@ bool Bot::deleteSaved(PlayLayer* layer) {
 }
 
 bool Bot::write(std::string const& file) {
-    auto res = file::writeString(Mod::get()->getSaveDir() / file, encode(m_solver.best(), m_firstFrame));
+    auto res = file::writeString(Mod::get()->getSaveDir() / file, encode(m_solver.toSave(), m_firstFrame));
     if (!res) log::error("Could not save {}", file);
     return static_cast<bool>(res);
 }

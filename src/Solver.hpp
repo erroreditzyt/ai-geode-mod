@@ -9,7 +9,13 @@
 //  5. At a hard part it also remembers every different spot (height, speed, ...)
 //     it has been in, and goes on from the ones it has tried least. That way one
 //     bad path cannot trap it.
+//  6. Most tries think ahead first (see Planner.hpp) instead of guessing.
+//  7. Checkpoints can load slightly wrong, so now and then a try starts at 0%. If
+//     the run breaks on the way, only that spot is repaired; the rest is kept as a
+//     guide to get back to where it was.
 #include "LevelMap.hpp"
+#include "Planner.hpp"
+#include "View.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -18,33 +24,6 @@
 #include <vector>
 
 namespace bot {
-
-// The player just before a tick runs.
-struct View {
-    int tick = 0;
-    float x = 0.f, y = 0.f;
-    float dx = 0.f, dy = 0.f;          // movement during the last tick
-    float floorY = 0.f, ceilY = 300.f; // limits while flying
-    bool upsideDown = false;
-    bool mini = false;
-    Mode mode = Mode::Cube;
-
-    // The second player in dual sections. Both get the same clicks.
-    bool dual = false;
-    float y2 = 0.f, dy2 = 0.f;
-    bool upsideDown2 = false, mini2 = false;
-    Mode mode2 = Mode::Cube;
-
-    View second() const {
-        View v = *this;
-        v.y = y2;
-        v.dy = dy2;
-        v.upsideDown = upsideDown2;
-        v.mini = mini2;
-        v.mode = mode2;
-        return v;
-    }
-};
 
 class Solver {
 public:
@@ -63,29 +42,47 @@ public:
     void checkpointPlaced(int tick) { m_checkpoints.push_back(tick); }
     bool decide(View const& view);
     void onDeath(int tick);
-    void onWin() { m_best = m_current; m_bestModes = m_currentModes; m_bestDeath = static_cast<int>(m_best.size()); }
+    void onWin() {
+        m_best = m_current;
+        m_bestModes = m_currentModes;
+        m_bestPath = m_currentPath;
+        m_bestDeath = static_cast<int>(m_best.size());
+    }
 
     // A full replay from the start died here, so the checkpoints were not exact.
     // Everything before this tick is still good.
-    void onReplayDeath(int tick);
+    void onReplayDeath(int tick) { repair(tick); }
 
     // Start from a saved run, and fill in its gamemodes while it is replayed.
     void loadRun(std::vector<uint8_t> run) {
         m_best = std::move(run);
         m_bestModes.assign(m_best.size(), Mode::Cube);
+        m_bestPath.assign(m_best.size(), NOWHERE);
         m_bestDeath = static_cast<int>(m_best.size());
     }
-    void noteMode(int tick, Mode mode) {
-        if (tick < static_cast<int>(m_bestModes.size())) m_bestModes[tick] = mode;
+    void noteReplay(View const& view) {
+        if (view.tick >= static_cast<int>(m_best.size())) return;
+        m_bestModes[view.tick] = view.mode;
+        m_bestPath[view.tick] = view.y;
+        m_planner.watch(view, view.tick > 0 && m_best[view.tick - 1]);
     }
 
     std::vector<uint8_t> const& best() const { return m_best; }
+    // What to save: while a broken spot is being fixed, the rest of the run goes with it.
+    std::vector<uint8_t> toSave() const {
+        auto run = m_best;
+        if (m_guide.size() > run.size()) run.insert(run.end(), m_guide.begin() + static_cast<std::ptrdiff_t>(run.size()), m_guide.end());
+        return run;
+    }
     int bestTick() const { return m_bestDeath; }
     int tries() const { return m_tries; }
     int stuckLevel() const { return m_stage; }
+    int repairs() const { return m_repairs; }
+    bool repairing() const { return !m_guide.empty(); }
     size_t spotCount() const { return m_spots.size(); }
 
 private:
+    static constexpr float NOWHERE = -1e9f;
     enum class Ground { Idle, Hold, Random, React };
     enum class Fly { Steer, Random, Hold, Idle };
 
@@ -102,6 +99,11 @@ private:
         bool lateHops = false; // UFO: hop as late as possible instead of aiming for the middle
         int meanWait = 40, meanHold = 12;
         bool nudged = false; // use m_script between pivot and the last death
+        bool think = false;  // look ahead instead of guessing
+        int rejoin = 1 << 30; // from here on, copy the guide
+        int shift = 0;       // copy it this many ticks later
+        bool trace = false;  // while flying, steer to the guide's heights instead
+        Planner::Style style;
         int spot = -1;       // go on from this remembered spot; m_script leads to it
     };
 
@@ -121,6 +123,7 @@ private:
     std::vector<uint8_t> m_script; // the best run with its clicks moved a little
     std::vector<Mode> m_bestModes, m_currentModes;
     std::vector<int> m_checkpoints;
+    std::vector<int> m_badCheckpoints; // loading these went differently
     std::vector<Spot> m_spots;
     std::unordered_map<uint64_t, int> m_spotIndex;
     std::vector<std::vector<uint8_t>> m_runs; // clicks from m_spotBase on
@@ -128,7 +131,19 @@ private:
     bool m_foundSpot = false;
     int m_hardUntil = 0; // stay careful until the run gets past this tick
     Plan m_plan;
+    Planner m_planner;
+    std::vector<uint8_t> m_idea; // what the planner wants to click, from m_ideaTick on
+    int m_ideaTick = 0, m_ideaUntil = 0;
+    int m_firstIdea = -1; // 1 = the planner saw a way through, 0 = it saw none, -1 = not asked
+    std::vector<float> m_bestPath, m_currentPath; // height at every tick
+    // A longer run that broke somewhere. The part after the break is still worth following.
+    std::vector<uint8_t> m_guide;
+    std::vector<float> m_guidePath;
+    int m_proven = 0;  // the best run was seen working from 0% up to here
+    int m_repairs = 0;
+    bool m_fromStart = true;
     int m_bestDeath = 0;
+    int m_record = 0; // furthest so far; m_bestDeath can go one back when runs are swapped
     int m_tries = 0, m_stage = 0, m_stageTries = 0;
 
     int m_holdUntil = 0, m_waitUntil = 0;
@@ -142,10 +157,14 @@ private:
     bool chance(float p) { return real(0.f, 1.f) < p; }
 
     int backoff() const;
+    void repair(int tick);
+    bool think(View const& view, bool& hold);
+    bool followGuide(View const& view, bool& hold);
     void dropCheckpointsAfter(int tick);
     void tap(int tick, int length);
     template <class Func>
     void forEachIn(View const& view, float fromX, float toX, Func&& func);
+    void lookAround(View const& view);
     void randomClicks(int tick);
     int nudgeClicks(int from);
     void remember(View const& view);

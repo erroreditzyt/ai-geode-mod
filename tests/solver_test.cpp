@@ -1,7 +1,8 @@
 // Runs the solver against a small made-up simulator (not GD's real physics).
-//   g++ -std=c++23 -O2 -Isrc tests/solver_test.cpp src/Solver.cpp -o solver_test && ./solver_test
+//   g++ -std=c++23 -O2 -Isrc tests/solver_test.cpp src/Solver.cpp src/Planner.cpp -o solver_test && ./solver_test
 #include "Solver.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <tuple>
@@ -92,20 +93,24 @@ bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float,
         int t = base;
         if (exact) { sim.s = {}; for (int i = 0; i < base; i++) sim.step(solver.best()[i]); }
         else sim.s = saves.empty() ? Sim::S{} : saves.back();
-        if (drift && !exact && !saves.empty()) sim.s.y += .3f; // a checkpoint that loads slightly wrong
+        if (drift && !exact && !saves.empty()) { // a checkpoint that loads slightly wrong, always in the same way
+            float const way = base * 7919 % 2 ? 1.f : -1.f;
+            sim.s.y += .3f * way; if (std::abs(sim.s.vy) > 1.f) sim.s.vy += 8.f * way;
+        }
         solver.startTry(); int res = 0;
         while (!res) {
             if (solver.wantsCheckpoint(t)) { saves.push_back(sim.s); solver.checkpointPlaced(t); }
             View v; v.tick = t; v.x = sim.s.x; v.y = sim.s.y; v.dx = Sim::VX * Sim::DT; v.dy = sim.s.dy; v.upsideDown = sim.s.flip; v.mode = v.mode2 = sim.modeAt(sim.s.x); v.dual = dual; v.y2 = sim.s.y2; v.dy2 = sim.s.dy2; v.upsideDown2 = sim.s.flip2;
             res = sim.step(solver.decide(v)); t++; ticks++;
         }
+        if (getenv("VERBOSE") && solver.tries() % std::atoi(getenv("VERBOSE")) == 0) std::printf("  try %d base %d died %d best %d stage %d repairs %d\n", solver.tries(), base, t - 1, solver.bestTick(), solver.stuckLevel(), solver.repairs());
         if (res == 1) { solver.onDeath(t - 1); continue; }
         solver.onWin(); sim.s = {}; int i = 0; res = 0;
         while (!res) { res = sim.step(i < (int)solver.best().size() && solver.best()[i]); i++; }
-        if (res == 2) { std::printf("PASS %-18s tries=%d ticks=%ld replays=%d\n", name, solver.tries(), ticks, replays + 1); return true; }
+        if (res == 2) { std::printf("PASS %-22s tries=%d ticks=%ld replays=%d\n", name, solver.tries(), ticks, replays + 1); return true; }
         solver.onReplayDeath(i - 1); saves.clear(); if (++replays >= 3) exact = true;
     }
-    std::printf("FAIL %-18s stuck at tick %d after %d tries\n", name, solver.bestTick(), solver.tries()); return false;
+    std::printf("FAIL %-22s stuck at tick %d after %d tries\n", name, solver.bestTick(), solver.tries()); return false;
 }
 
 // Tries (nearly) every possible run, to prove a made-up level can be beaten at all.
@@ -143,6 +148,12 @@ int main(int argc, char** argv) {
       ok &= run("mixed", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 20000);
       ok &= run("mixed, bad saves", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 40000, true);
       ok &= run("mixed, resumed", m, 7500, { { 2700, Mode::Ship }, { 5200, Mode::Wave } }, 20000, false, 5); }
+    // Long levels where checkpoints load wrong: the run has to survive its check from 0%.
+    { LevelMap m; for (float x = 600; x < 22000; x += r(170, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); }
+      ok &= run("long cube, bad saves", m, 22500, {}, 40000, true); }
+    { LevelMap m; corridor(m, 500, 9000, 75, 24); for (float x = 9400; x < 15000; x += r(170, 420)) { spike(m, x); if (rng() % 2) spike(m, x + 30); } corridor(m, 15500, 22000, 75, 24);
+      ok &= run("long mixed, bad saves", m, 22500, { { 300, Mode::Ship }, { 9150, Mode::Cube }, { 15200, Mode::Ship } }, 40000, true); }
+    { LevelMap m; corridor(m, 500, 16000, 46, 34); ok &= run("long wave, bad saves", m, 16500, { { 300, Mode::Wave } }, 40000, true); }
     auto spikes = [&](LevelMap& m, int most) { for (float x = 600; x < 6000; x += r(190, 420)) { int n = 1 + rng() % most; for (int i = 0; i < n; i++) spike(m, x + i * 30); } };
     { LevelMap m; spikes(m, 3); // the low ceilings only fit a short robot jump
       for (float x = 6300; x < 8000; x += 420) { spike(m, x); m.add({ Kind::Hazard, x - 60, 95, x + 90, 300 }); }

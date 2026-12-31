@@ -20,7 +20,8 @@ public:
     static Bot& get();
 
     // Asked for by the key or the pause button; happens on the next update.
-    void requestToggle() { m_toggle = true; }
+    // Not while the level is being won: stopping then would restart it and spoil the win.
+    void requestToggle(PlayLayer* layer);
 
     // Runs instead of the game's update. `step` is the game's own update.
     void update(PlayLayer* layer, float dt, std::function<void(float)> const& step);
@@ -72,7 +73,17 @@ private:
     bool m_holding = false;
     bool m_twoPlayer = false;
     bool m_wasPractice = false;
-    int m_tick = 0, m_failedReplays = 0, m_idleSteps = 0;
+    // What the player was doing at each checkpoint, to put right what GD loads wrong.
+    struct Pose {
+        cocos2d::CCPoint position;
+        double speedY, fallSpeed;
+        static Pose of(PlayerObject* player);
+        bool apply(PlayerObject* player) const; // true if something was off
+    };
+    struct Poses { Pose first, second; bool dual; };
+    std::vector<Poses> m_poses;
+    int m_wrongLoads = 0;
+    int m_tick = 0, m_failedReplays = 0, m_furthestReplay = 0, m_failedPlays = 0, m_idleSteps = 0;
     float m_lastX = 0.f, m_lastY = 0.f, m_lastY2 = 0.f;
     bool m_hasLast = false, m_hadSecond = false;
     double m_owedTime = 0.0;
