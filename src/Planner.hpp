@@ -31,7 +31,7 @@ public:
 
     // Fills `out` with one hold/release per tick. Returns how many ticks it thinks
     // they survive; `horizon` means all of them.
-    int plan(View const& view, bool lastHold, std::vector<Thing> const& near, Style style, std::mt19937& rng, std::vector<uint8_t>& out) const;
+    int plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out) const;
 
 private:
     // One learned number: an average that needs a few looks before it counts.

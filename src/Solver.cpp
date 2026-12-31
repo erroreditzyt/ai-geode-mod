@@ -426,11 +426,11 @@ bool Solver::think(View const& v, bool& hold) {
     if (!m_plan.think || !m_planner.knows(v)) return false;
     int at = v.tick - m_ideaTick;
     if (v.tick >= m_ideaUntil || at >= static_cast<int>(m_idea.size())) {
-        std::vector<Thing> near;
+        std::vector<Thing> around;
         float const reach = v.dx * static_cast<float>(m_plan.style.horizon);
         float const from = std::min(v.x, v.x + reach) - 40.f, to = std::max(v.x, v.x + reach) + 40.f;
         m_map.forEachIn(from, to, [&](Thing const& t) {
-            if (near.empty() || near.back().minX != t.minX || near.back().minY != t.minY) near.push_back(t);
+            if (around.empty() || around.back().minX != t.minX || around.back().minY != t.minY) around.push_back(t);
         });
         if (m_lookup) {
             lookAround(v);
@@ -439,18 +439,18 @@ bool Solver::think(View const& v, bool& hold) {
                 t.minX += t.vx * age; t.maxX += t.vx * age;
                 t.minY += t.vy * age; t.maxY += t.vy * age;
                 t.vx *= m_plan.foresee; t.vy *= m_plan.foresee;
-                if (t.maxX >= from - 60.f && t.minX <= to + 60.f) near.push_back(t);
+                if (t.maxX >= from - 60.f && t.minX <= to + 60.f) around.push_back(t);
             }
         }
         bool const last = !m_current.empty() && m_current.back();
-        int lived = m_planner.plan(v, last, near, m_plan.style, m_rng, m_idea);
+        int lived = m_planner.plan(v, last, around, m_plan.style, m_rng, m_idea);
         if (lived < m_plan.style.horizon * 3 / 4) {
             // Too careful to fit through? Look again with no room to spare.
             auto tight = m_plan.style;
             tight.margin = 0.f;
             tight.step = std::max(1, tight.step / 2);
             std::vector<uint8_t> other;
-            int const more = m_planner.plan(v, last, near, tight, m_rng, other);
+            int const more = m_planner.plan(v, last, around, tight, m_rng, other);
             if (more > lived) { lived = more; m_idea = std::move(other); }
         }
         m_ideaTick = v.tick;

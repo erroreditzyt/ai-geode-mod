@@ -85,7 +85,7 @@ bool Planner::knowsOne(View const& v) const {
 
 bool Planner::knows(View const& v) const { return knowsOne(v) && (!v.dual || knowsOne(v.second())); }
 
-int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& near, Style style, std::mt19937& rng, std::vector<uint8_t>& out) const {
+int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& around, Style style, std::mt19937& rng, std::vector<uint8_t>& out) const {
     out.clear();
     int const bodies = view.dual ? 2 : 1;
     View const views[2] = { view, view.dual ? view.second() : view };
@@ -104,7 +104,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& nea
 
     // What the player can touch at every tick, so each path only looks at those.
     std::vector<std::vector<int>> touching(horizon);
-    std::vector<Thing> things = near;
+    std::vector<Thing> things = around;
     for (int i = 0; i < static_cast<int>(things.size()); i++) {
         auto& t = things[i];
         for (int k = 0; k < horizon; k++) {
