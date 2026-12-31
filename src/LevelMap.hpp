@@ -20,6 +20,7 @@ struct Thing {
     Kind kind;
     float minX, minY, maxX, maxY;
     float vx = 0.f, vy = 0.f; // movement per tick, for moving objects
+    int type = 0; // which orb or pad it is, they all throw the player differently
     float midX() const { return (minX + maxX) / 2.f; }
     float midY() const { return (minY + maxY) / 2.f; }
 };

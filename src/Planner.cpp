@@ -5,7 +5,7 @@
 namespace bot {
 
 namespace {
-    constexpr size_t MOST_STATES = 90;
+    constexpr size_t MOST_STATES = 90, MOST_STATES_ON_GROUND = 160;
 
     bool plannable(Mode m) { return m != Mode::Robot && m != Mode::Spider; }
     // These only listen to a new press, not to a button that is still held.
@@ -17,7 +17,7 @@ int Planner::key(Mode mode, bool mini, float dx) {
     return (static_cast<int>(std::lround(std::abs(dx) * 12.f)) * 2 + mini) * 8 + static_cast<int>(mode);
 }
 
-void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, int& stoodFor) {
+void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, int& stoodFor, int touched) {
     int const stood = stoodFor;
     // Right after a gravity flip it can stand still for a moment without a floor.
     stoodFor = std::abs(b.dy) < .001f && a.upsideDown == b.upsideDown ? stoodFor + 1 : 0;
@@ -33,6 +33,14 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
     if (a.mode == Mode::Cube && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.y);
 
     bool const flipped = a.upsideDown != b.upsideDown;
+    // Thrown by an orb (only with a click, and not from the ground) or by a pad.
+    if (touched && (touched % 2 == 0 || (held && stood == 0)) && (change > .5f || (flipped && std::abs(change) > .1f))) {
+        auto& t = m.throws[touched];
+        t.speed.add(now);
+        t.flips = flipped;
+        return;
+    }
+    if (touched) return; // too much going on to learn from
     if (a.mode == Mode::Cube) {
         // Standing, and now going up: that was the click.
         if (stood > 1 && now > .5f && m_heldFor > 0 && m_heldFor <= 3) {
@@ -57,16 +65,17 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
     m.fastestUp = std::max(m.fastestUp, now);
 }
 
-void Planner::watch(View const& now, bool lastHold) {
+void Planner::watch(View const& now, bool lastHold, Thing const* const (&touching)[2]) {
     if (m_hasLast && now.tick == m_last.tick + 1 && now.dual == m_last.dual) {
         bool const pressed = lastHold && !m_lastHold;
         m_heldFor = lastHold ? m_heldFor + 1 : 0;
-        watchOne(m_last, now, lastHold, pressed, m_stoodFor[0]);
-        if (now.dual) watchOne(m_last.second(), now.second(), lastHold, pressed, m_stoodFor[1]);
+        watchOne(m_last, now, lastHold, pressed, m_stoodFor[0], m_lastTouched[0]);
+        if (now.dual) watchOne(m_last.second(), now.second(), lastHold, pressed, m_stoodFor[1], m_lastTouched[1]);
     } else {
         m_heldFor = 0;
         m_stoodFor[0] = m_stoodFor[1] = 2;
     }
+    for (int i = 0; i < 2; i++) m_lastTouched[i] = touching[i] ? throwKey(*touching[i]) : 0;
     m_lastHold = lastHold;
     m_last = now;
     m_hasLast = true;
@@ -127,13 +136,23 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                 click = b.wait == 0;
             }
         }
-        if (v.mode == Mode::Wave) dy = m.wave[hold].value;
+        Moves::Throw const* thrower = nullptr;
+        if (b.thrown) {
+            thrower = &m.throws.at(throwKey(things[b.thrownBy]));
+            b.thrown = false;
+            b.wait = 0;
+        }
+        if (thrower) {
+            dy = thrower->speed.value;
+            if (thrower->flips) b.flip = !b.flip;
+        }
+        else if (v.mode == Mode::Wave) dy = m.wave[hold].value;
         else if (v.mode == Mode::Ship) dy += hold ? either(m.lift, dy > 0.f) : either(m.fall, dy > 0.f);
         else if (click) {
             dy = v.mode == Mode::Swing ? dy + m.jump.value : m.jump.value;
             if (flips(v.mode)) b.flip = !b.flip; // the speed was learned in the old direction
         } else dy += either(m.fall, dy > 0.f);
-        if (v.mode != Mode::Wave) dy = std::clamp(dy, m.fastestDown, std::max(m.fastestUp, m.jump.value));
+        if (v.mode != Mode::Wave && !thrower) dy = std::clamp(dy, m.fastestDown, std::max(m.fastestUp, m.jump.value));
 
         float const oldY = b.y;
         b.dy = dy * up;
@@ -167,8 +186,15 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     else if (oldY + size <= low + 9.f + std::abs(t.vy) && (up < 0.f || v.mode != Mode::Cube)) land(low - size);
                     else return 1;
                     break;
-                case Kind::Orb: if (press) result = 2; break;
-                case Kind::Pad:
+                case Kind::Orb:
+                case Kind::Pad: {
+                    if (b.thrownBy == i || (t.kind == Kind::Orb && (!press || b.wait))) break;
+                    auto known = m.throws.find(throwKey(t));
+                    if (known == m.throws.end()) { result = 2; break; } // never tried this one: find out
+                    b.thrownBy = i;
+                    b.thrown = true;
+                    break;
+                }
                 case Kind::Portal: result = 2; break;
             }
         }
@@ -177,7 +203,7 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
 
     std::vector<std::vector<State>> layers(1);
     State first{};
-    for (int i = 0; i < 2; i++) first.body[i] = { views[i].y, views[i].dy, views[i].upsideDown, std::abs(views[i].dy) < .001f && m_stoodFor[i] > 0, 0 };
+    for (int i = 0; i < 2; i++) first.body[i] = { views[i].y, views[i].dy, views[i].upsideDown, std::abs(views[i].dy) < .001f && m_stoodFor[i] > 0, 0, -1, false };
     first.held = lastHold;
     first.from = -1;
     layers[0].push_back(first);
@@ -222,15 +248,16 @@ int Planner::plan(View const& view, bool lastHold, std::vector<Thing> const& aro
                     code = code * 1000003u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.y / (flying ? 3.f : .5f))) + 4096);
                     code = code * 4099u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.dy / (flying ? .12f : .02f))) + 1024);
                     code = code * 16u + at.flip * 8u + at.ground * 4u + static_cast<unsigned>(at.wait & 3);
+                    code = code * 2u + at.thrown;
                 }
                 code = code * 2u + (h && !(view.mode == Mode::Ship || view.mode == Mode::Wave));
                 if (seen.insert(code).second) next.push_back(s);
             }
         }
         if (next.empty()) break;
-        if (next.size() > MOST_STATES) {
+        if (size_t const most = flying ? MOST_STATES : MOST_STATES_ON_GROUND; next.size() > most) {
             std::shuffle(next.begin(), next.end(), rng);
-            next.resize(MOST_STATES);
+            next.resize(most);
         }
         layers.push_back(std::move(next));
         lived = k + step;

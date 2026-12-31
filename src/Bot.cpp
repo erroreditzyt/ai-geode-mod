@@ -182,7 +182,7 @@ LevelMap Bot::scan(PlayLayer* layer) {
                 obj->getScaleX(), obj->getScaleY()
             });
         }
-        else map.add({ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY() });
+        else map.add({ *kind, rect.getMinX(), rect.getMinY(), rect.getMaxX(), rect.getMaxY(), 0.f, 0.f, static_cast<int>(obj->m_objectType) });
         if (auto name = modePortalName(obj->m_objectType)) modes.push_back({ pos.x, name });
     }
     map.build();
@@ -228,6 +228,7 @@ void Bot::findMoving(View const& view, std::vector<Thing>& out) {
             thing.vx = vx;
             thing.vy = vy;
         }
+        thing.type = static_cast<int>(m.object->m_objectType);
         out.push_back(thing);
     }
 }
@@ -619,8 +620,8 @@ void Bot::updateLabel(PlayLayer* layer) {
     switch (m_phase) {
         case Phase::Search:
             text = fmt::format(
-                "Auto Clear: {}{}\nTry {}   Now {:.1f}%   Best {:.2f}%   {}\n{}",
-                m_solver.repairing() ? "fixing a spot that broke" : "learning", m_exact ? " (exact)" : "", m_solver.tries(), layer->getCurrentPercent(), m_bestPercent,
+                "Auto Clear {}: {}{}, {}\nTry {}   Now {:.1f}%   Best {:.2f}%   {}\n{}",
+                Mod::get()->getVersion().toVString(), m_solver.repairing() ? "fixing a spot that broke" : "learning", m_exact ? " (exact)" : "", m_solver.thinking() ? "thinking ahead" : "guessing", m_solver.tries(), layer->getCurrentPercent(), m_bestPercent,
                 m_solver.stuckLevel() ? fmt::format("Hard part, level {} ({} spots)", m_solver.stuckLevel(), m_solver.spotCount()) : "",
                 m_summary
             );

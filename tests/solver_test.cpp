@@ -42,7 +42,7 @@ struct Sim {
         else if (s.mode == Mode::Robot && s.boost > 0 && hold) { s.boost--; s.vy = 340 * g; }
         else s.vy = std::clamp(s.vy - g * 2900 * DT, -810.f, 810.f);
         s.y += s.vy * DT; s.x += VX * DT;
-        bool ground = false;
+        bool ground = false, padded = false;
         auto land = [&](float y) { s.y = y; s.vy = 0; ground = true; };
         if (s.y < 15) land(15);
         if (s.y > top - 15 && (fly || dual || s.mode == Mode::Ball || s.mode == Mode::Spider)) land(top - 15);
@@ -51,7 +51,8 @@ struct Sim {
         auto touch = [&](Thing const& t) {
             if (s.x + r <= t.minX || s.x - r >= t.maxX || s.y + r <= t.minY || s.y - r >= t.maxY) return;
             if (t.kind == Kind::Hazard || (t.kind == Kind::Solid && s.mode == Mode::Wave)) { res = 1; return; }
-            if (t.kind == Kind::Orb && s.buffer) { s.vy = 610; s.buffer = false; return; }
+            if (t.kind == Kind::Orb && s.buffer && !ground) { s.vy = t.type == 1 ? 440 : 610; s.buffer = false; return; }
+            if (t.kind == Kind::Pad) { s.vy = 860; padded = true; return; }
             if (t.kind != Kind::Solid) return;
             if (oldY - r >= t.maxY - 9) land(t.maxY + r);
             else if ((fly || s.mode == Mode::Ball) && oldY + r <= t.minY + 9) land(t.minY - r);
@@ -59,7 +60,7 @@ struct Sim {
         };
         map.forEachIn(s.x - 15, s.x + 15, touch);
         for (auto& m : movers) if (std::abs(m.thing.minX - s.x) < 100) touch(m.at(s.tick));
-        if (ground && s.buffer && !fly) {
+        if (ground && s.buffer && !fly && !padded) {
             if (s.mode == Mode::Ball) { s.flip = !s.flip; s.buffer = false; }
             else if (s.mode == Mode::Robot) { s.vy = 340 * g; s.boost = 60; s.buffer = false; }
             else if (s.mode == Mode::Spider) { // jumps straight to the other side
@@ -73,8 +74,10 @@ struct Sim {
     }
 };
 
+uint32_t seed = 7; // of the solver
+
 bool run(char const* name, LevelMap map, float end, std::vector<std::pair<float, Mode>> modes, int limit, bool drift = false, int quitAfter = 0, bool dual = false, std::vector<Mover> movers = {}, bool live = true) {
-    map.build(); Solver solver; solver.begin(map, 7);
+    map.build(); Solver solver; solver.begin(map, seed);
     Sim sim{ map, end, modes, {} }; sim.dual = dual; sim.movers = movers; std::vector<Sim::S> saves;
     if (live && !movers.empty()) solver.setLookup([&](View const& v, std::vector<Thing>& out) {
         for (auto& m : movers) if (std::abs(m.thing.minX - v.x) < 420) {
@@ -128,6 +131,7 @@ int furthest(LevelMap map, float end, std::vector<std::pair<float, Mode>> modes,
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1) seed = static_cast<uint32_t>(std::atoi(argv[1])) * 31 + 7;
     std::mt19937 rng(argc > 1 ? std::atoi(argv[1]) : 3); auto r = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng); };
     auto spike = [](LevelMap& m, float x, float y = 0) { m.add({ Kind::Hazard, x + 12, y + 6, x + 18, y + 18 }); };
     auto corridor = [&](LevelMap& m, float from, float to, float size, float move) {
@@ -137,6 +141,12 @@ int main(int argc, char** argv) {
     { LevelMap m; for (float x = 600; x < 9000; x += r(170, 420)) { int n = 1 + rng() % 3; for (int i = 0; i < n; i++) spike(m, x + i * 30); } ok &= run("cube spikes", m, 9500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 6000; x += 390) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Solid, x + 60, 0, x + 90, 30 }); m.add({ Kind::Solid, x + 165, 0, x + 195, 60 }); } ok &= run("cube platforms", m, 6500, {}, 20000); }
     { LevelMap m; for (float x = 600; x < 5000; x += 500) { for (int i = 0; i < 7; i++) spike(m, x + i * 30); m.add({ Kind::Orb, x + 85, 40, x + 115, 75 }); } ok &= run("cube orbs", m, 5500, {}, 20000); }
+    { LevelMap m; for (float x = 600; x < 7000; x += r(620, 760)) { // chains of orbs over long spike pits, some orbs are weaker
+          int n = 1 + rng() % 3; float end = x + 100; for (int i = 0; i < n; i++) { bool weak = rng() % 3 == 0; float y = r(45, 75); m.add({ Kind::Orb, end - 15, y, end + 15, y + 30, 0, 0, weak }); end += weak ? 85 : 118; }
+          for (float s = x; s < end - 25; s += 30) spike(m, s); }
+      if (furthest(m, 8000, {}) < 0) ok &= run("orb chains", m, 8000, {}, 20000); }
+    { LevelMap m; for (float x = 600; x < 7000; x += r(420, 560)) { m.add({ Kind::Pad, x, 0, x + 25, 4 }); for (float s = x + 60; s < x + 180; s += 30) spike(m, s); if (rng() % 2) spike(m, x + 290 + r(-20, 40)); }
+      if (furthest(m, 7600, {}) < 0) ok &= run("jump pads", m, 7600, {}, 20000); }
     { LevelMap m; corridor(m, 500, 7000, 85, 22); ok &= run("ship", m, 7500, { { 300, Mode::Ship } }, 20000); }
     { LevelMap m; corridor(m, 500, 7000, 48, 34); ok &= run("wave", m, 7500, { { 300, Mode::Wave } }, 20000); }
     { LevelMap m; corridor(m, 500, 6000, 120, 16); ok &= run("ufo", m, 6500, { { 300, Mode::Ufo } }, 20000); }

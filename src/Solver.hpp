@@ -64,7 +64,7 @@ public:
         if (view.tick >= static_cast<int>(m_best.size())) return;
         m_bestModes[view.tick] = view.mode;
         m_bestPath[view.tick] = view.y;
-        m_planner.watch(view, view.tick > 0 && m_best[view.tick - 1]);
+        watch(view, view.tick > 0 && m_best[view.tick - 1]);
     }
 
     std::vector<uint8_t> const& best() const { return m_best; }
@@ -77,6 +77,7 @@ public:
     int bestTick() const { return m_bestDeath; }
     int tries() const { return m_tries; }
     int stuckLevel() const { return m_stage; }
+    bool thinking() const { return m_thinking; } // false = it still has to guess here
     int repairs() const { return m_repairs; }
     bool repairing() const { return !m_guide.empty(); }
     size_t spotCount() const { return m_spots.size(); }
@@ -134,6 +135,7 @@ private:
     Planner m_planner;
     std::vector<uint8_t> m_idea; // what the planner wants to click, from m_ideaTick on
     int m_ideaTick = 0, m_ideaUntil = 0;
+    bool m_thinking = false;
     int m_firstIdea = -1; // 1 = the planner saw a way through, 0 = it saw none, -1 = not asked
     std::vector<float> m_bestPath, m_currentPath; // height at every tick
     // A longer run that broke somewhere. The part after the break is still worth following.
@@ -143,6 +145,8 @@ private:
     int m_repairs = 0;
     bool m_fromStart = true;
     int m_bestDeath = 0;
+    static constexpr int NEVER = 1 << 30;
+    int m_hopeless = NEVER; // the planner sees no way out from this tick of the best run on
     int m_record = 0; // furthest so far; m_bestDeath can go one back when runs are swapped
     int m_tries = 0, m_stage = 0, m_stageTries = 0;
 
@@ -165,6 +169,7 @@ private:
     template <class Func>
     void forEachIn(View const& view, float fromX, float toX, Func&& func);
     void lookAround(View const& view);
+    void watch(View const& view, bool lastHold);
     void randomClicks(int tick);
     int nudgeClicks(int from);
     void remember(View const& view);

@@ -1,3 +1,8 @@
+# 1.8.0
+- Learns what every orb and jump pad does, and plans with them
+- When it can see that there is no way out, it goes further back right away instead of trying the same spot again
+- The corner text shows the version and whether it is thinking ahead or guessing
+
 # 1.7.0
 - Common sense: the bot learns how high it jumps and how fast it climbs, then looks ahead and picks clicks that get through instead of guessing
 - No more falling from 85% back to 50%: when a run breaks, only the broken spot is fixed and the rest is kept as a guide

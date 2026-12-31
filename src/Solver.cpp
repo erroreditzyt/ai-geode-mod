@@ -10,6 +10,7 @@ namespace {
     // How far before the death to change things, in ticks (240 = one second).
     constexpr int BACKOFF[] = { 60, 120, 220, 380, 620, 1000, 1600, 2600 };
     constexpr size_t MAX_SPOTS = 60000;
+    constexpr int STEP_BACK = 50; // how far to go back when it looks hopeless
     constexpr int PROVE_EVERY = 1500; // start from 0% again after this much progress
     constexpr int STAGES = static_cast<int>(std::size(BACKOFF));
 
@@ -28,7 +29,11 @@ void Solver::begin(LevelMap map, uint32_t seed) {
     m_rng.seed(seed);
 }
 
-int Solver::backoff() const { return BACKOFF[std::min(m_stage, STAGES - 1)]; }
+int Solver::backoff() const {
+    int const usual = BACKOFF[std::min(m_stage, STAGES - 1)];
+    // Go back to before the point of no return.
+    return m_hopeless == NEVER ? usual : std::max(usual, std::min(m_bestDeath - m_hopeless + STEP_BACK, BACKOFF[STAGES - 1]));
+}
 
 void Solver::dropCheckpointsAfter(int tick) {
     while (!m_checkpoints.empty() && m_checkpoints.back() > tick) m_checkpoints.pop_back();
@@ -64,7 +69,7 @@ void Solver::startTry() {
     }
 
     moveSpotBase();
-    int const window = std::min(backoff(), m_bestDeath - base);
+    int const window = std::min(BACKOFF[std::min(m_stage, STAGES - 1)], m_bestDeath - base);
     int const at = std::clamp(m_bestDeath - 1, 0, static_cast<int>(m_bestModes.size()) - 1);
     bool const flying = isFlying(m_bestModes[at]);
     int const n = m_stageTries;
@@ -118,6 +123,7 @@ void Solver::startTry() {
         p.simpleUntil = m_bestDeath + 25;
     } else {
         p.pivot = m_bestDeath - 1 - static_cast<int>(real(0.f, 1.f) * window);
+        if (p.think && m_hopeless != NEVER && chance(.8f)) p.pivot = m_hopeless - whole(1, STEP_BACK);
         float g = real(0.f, 1.f);
         p.ground = g < .4f ? Ground::React : g < .85f ? Ground::Random : g < .93f ? Ground::Hold : Ground::Idle;
         float f = real(0.f, 1.f);
@@ -287,9 +293,27 @@ bool Solver::steer(View const& v) {
     }
 }
 
+// Lets the planner learn from what just happened, and tells it about orbs and pads.
+void Solver::watch(View const& v, bool lastHold) {
+    Thing found[2];
+    Thing const* touching[2] = {};
+    auto look = [&](Thing const& t) {
+        if (t.kind != Kind::Orb && t.kind != Kind::Pad) return;
+        for (int i = 0; i < (v.dual ? 2 : 1); i++) {
+            float const size = (i ? v.mini2 : v.mini) ? 9.f : 15.f, y = i ? v.y2 : v.y;
+            if (t.maxX < v.x - size || t.minX > v.x + size || t.maxY < y - size || t.minY > y + size) continue;
+            found[i] = t;
+            touching[i] = &found[i];
+        }
+    };
+    m_map.forEachIn(v.x - 15.f, v.x + 15.f, look);
+    if (m_lookup) for (auto& t : m_moving) look(t);
+    m_planner.watch(v, lastHold, touching);
+}
+
 bool Solver::decide(View const& real) {
     int const t = real.tick;
-    m_planner.watch(real, t > 0 && t <= static_cast<int>(m_current.size()) && m_current[t - 1]);
+    watch(real, t > 0 && t <= static_cast<int>(m_current.size()) && m_current[t - 1]);
     View const v = real.dual && m_plan.watchSecond ? real.second() : real;
     if (m_stage >= 1 && t % 8 == 0 && t > baseTick() && t >= m_plan.pivot) remember(real);
     bool hold = false;
@@ -397,6 +421,7 @@ void Solver::repair(int tick) {
     m_bestModes.resize(m_best.size(), Mode::Cube);
     m_bestPath.resize(m_best.size(), NOWHERE);
     m_bestDeath = m_record = tick;
+    m_hopeless = NEVER;
     m_proven = tick;
     m_stage = m_stageTries = 0;
     m_repairs++;
@@ -423,7 +448,9 @@ bool Solver::followGuide(View const& v, bool& hold) {
 
 // Clicks what the planner came up with, and asks it again every few ticks.
 bool Solver::think(View const& v, bool& hold) {
-    if (!m_plan.think || !m_planner.knows(v)) return false;
+    if (!m_plan.think) return false;
+    m_thinking = m_planner.knows(v);
+    if (!m_thinking) return false;
     int at = v.tick - m_ideaTick;
     if (v.tick >= m_ideaUntil || at >= static_cast<int>(m_idea.size())) {
         std::vector<Thing> around;
@@ -482,6 +509,7 @@ void Solver::onDeath(int tick) {
         m_runs.emplace_back(m_current.begin() + m_spotBase, m_current.end());
         m_foundSpot = false;
     }
+    if (m_firstIdea == 0 && m_plan.spot < 0 && !m_plan.nudged && m_plan.rejoin == NEVER) m_hopeless = std::min(m_hopeless, m_plan.pivot);
     bool const better = tick > m_bestDeath;
     bool const progress = tick > m_record;
     m_record = std::max(m_record, tick);
@@ -493,6 +521,7 @@ void Solver::onDeath(int tick) {
         m_bestModes = m_currentModes;
         m_bestPath = m_currentPath;
         m_bestDeath = tick;
+        if (better) m_hopeless = NEVER;
         if (m_bestDeath >= static_cast<int>(m_guide.size())) { m_guide.clear(); m_guidePath.clear(); }
     }
     if (progress && (m_stage == 0 || tick > m_hardUntil)) {
@@ -508,6 +537,7 @@ void Solver::onDeath(int tick) {
         m_stage++;
         if (m_stage >= STAGES) {
             m_stage = 1;
+            m_hopeless = NEVER; // it may have been wrong about that
             forgetSpots();
         }
     }
