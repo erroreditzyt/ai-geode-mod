@@ -1,3 +1,7 @@
+# 1.16.0
+- Thinks ahead as robot and spider now, instead of guessing: it learns how long a robot jump can be held, and knows that a spider jumps to the nearest block on the other side
+- Much fewer tries in robot parts
+
 # 1.15.0
 - Fixed loading the wrong checkpoint: GD's automatic checkpoints got in between the bot's, so it could start hundreds of units away from where it should
 - Safer jumps: prefers clicks that also work a tick or two earlier and later, instead of jumping at the very last moment

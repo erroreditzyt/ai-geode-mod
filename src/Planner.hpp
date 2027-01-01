@@ -83,6 +83,9 @@ private:
             Seen jump;   // clicking on it
         };
         std::map<int, Ride> rides;
+        // Robot: it keeps going up for as long as the button is held, up to a limit.
+        Seen boost;        // change of speed per tick while that lasts
+        int boostEnd = 0;  // ticks until it stops by itself, 0 = not seen yet
         Seen turn; // how much speed is left after a gravity portal
     };
     struct Body {
@@ -97,6 +100,7 @@ private:
         bool mini;
         Moves const* moves;
         float floor, ceil;
+        int boost = 0; // robot: ticks since it jumped with the button still held, 0 = not going up like that
     };
     struct State {
         Body body[2];
@@ -115,12 +119,12 @@ private:
     float m_ground = 1e9f; // lowest place the player stood on
     View m_last;
     bool m_hasLast = false, m_lastHold = false;
-    int m_heldFor = 0, m_stoodFor[2] = {}; // in ticks
+    int m_heldFor = 0, m_stoodFor[2] = {}, m_boostFor[2] = {}; // in ticks
     int m_lastRide[2] = {};    // slope at the last view, 0 = none
     int m_lastTouched[2] = {}; // orb or pad at the last view, 0 = none
 
     static int key(Mode mode, bool mini, float dx);
-    void watchOne(View const& before, View const& now, bool held, bool pressed, int& stoodFor, int touched, int rideBefore, int rideNow, float above);
+    void watchOne(View const& before, View const& now, bool held, bool pressed, int& stoodFor, int& boostFor, int touched, int rideBefore, int rideNow, float above);
     static float rise(Thing const& slope) { return (slope.at[1].second - slope.at[0].second) / std::max(slope.at[1].first - slope.at[0].first, 1.f); }
     static int rideKey(Thing const& slope, bool flip) { return (static_cast<int>(std::lround(rise(slope) * 20.f)) * 4 + (slope.slope > 0) * 2 + flip) * 2 + 1; }
     static float usualHeight(Thing const& slope, float size) { return size * std::sqrt(1.f + rise(slope) * rise(slope)); }

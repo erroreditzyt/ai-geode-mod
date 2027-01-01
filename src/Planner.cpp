@@ -9,9 +9,10 @@ namespace {
     constexpr float NOWHERE = -1e9f;
     constexpr size_t MOST_STATES = 90, MOST_STATES_ON_GROUND = 160;
 
-    bool plannable(Mode m) { return m != Mode::Robot && m != Mode::Spider; }
+    // No ceiling: these die when they hit a block with their head.
+    bool walks(Mode m) { return m == Mode::Cube || m == Mode::Robot; }
     // These only listen to a new press, not to a button that is still held.
-    bool needsPress(Mode m) { return m == Mode::Ball || m == Mode::Ufo || m == Mode::Swing; }
+    bool needsPress(Mode m) { return m == Mode::Ball || m == Mode::Ufo || m == Mode::Swing || m == Mode::Robot || m == Mode::Spider; }
     bool flips(Mode m) { return m == Mode::Ball || m == Mode::Swing; }
 }
 
@@ -19,11 +20,13 @@ int Planner::key(Mode mode, bool mini, float dx) {
     return (static_cast<int>(std::lround(std::abs(dx) * 12.f)) * 2 + mini) * 8 + static_cast<int>(mode);
 }
 
-void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, int& stoodFor, int touched, int rideBefore, int rideNow, float above) {
+void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, int& stoodFor, int& boostFor, int touched, int rideBefore, int rideNow, float above) {
     int const stood = stoodFor;
     // Right after a gravity flip it can stand still for a moment without a floor.
     stoodFor = std::abs(b.dy) < .001f && a.upsideDown == b.upsideDown ? stoodFor + 1 : 0;
-    if (a.mode != b.mode || a.mini != b.mini || !plannable(a.mode)) return;
+    int const boosting = boostFor;
+    boostFor = 0;
+    if (a.mode != b.mode || a.mini != b.mini) return;
     auto& m = m_moves[key(b.mode, b.mini, b.dx)];
     float const up = a.upsideDown ? -1.f : 1.f;
     float const before = a.dy * up, now = b.dy * up, change = now - before;
@@ -55,7 +58,7 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
         }
         return;
     }
-    if (a.mode == Mode::Cube && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.y);
+    if (walks(a.mode) && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.y);
 
     bool const flipped = a.upsideDown != b.upsideDown;
     // Thrown by an orb (only with a click, and not from the ground) or by a pad.
@@ -66,16 +69,29 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
         return;
     }
     if (touched) return; // too much going on to learn from
-    if (a.mode == Mode::Cube) {
+    if (a.mode == Mode::Spider && (pressed || flipped)) return; // it just jumps to the other side
+    if (walks(a.mode)) {
         // Standing, and now going up: that was the click.
         if (stood > 1 && now > .5f && m_heldFor > 0 && m_heldFor <= 3) {
             m.jump.add(now);
             m.delay.add(static_cast<float>(m_heldFor - 1));
+            boostFor = 1;
             return;
         }
         if (stood > 0) return;
     }
-    bool const clicked = a.mode != Mode::Cube && pressed;
+    if (a.mode == Mode::Robot && boosting && held) {
+        float const fall = m.fall[1].count ? m.fall[1].value : m.fall[0].value;
+        if (fall == 0.f || std::abs(now) < .001f) return; // cannot tell yet, or it hit something
+        if (change > fall * .5f) {
+            m.boost.add(change);
+            boostFor = boosting + 1;
+            if (m.boostEnd && boostFor > m.boostEnd) m.boostEnd = boostFor;
+            return;
+        }
+        if (boosting > 2) m.boostEnd = boosting;
+    }
+    bool const clicked = !walks(a.mode) && pressed;
     if (clicked && a.mode != Mode::Ship) {
         if (flips(a.mode) ? flipped : !flipped && change > .3f) m.jump.add(a.mode == Mode::Swing ? change : now);
         return;
@@ -105,11 +121,12 @@ void Planner::watch(View const& now, bool lastHold, Thing const* const (&touchin
     if (m_hasLast && now.tick == m_last.tick + 1 && now.dual == m_last.dual) {
         bool const pressed = lastHold && !m_lastHold;
         m_heldFor = lastHold ? m_heldFor + 1 : 0;
-        watchOne(m_last, now, lastHold, pressed, m_stoodFor[0], m_lastTouched[0], m_lastRide[0], rides[0], above[0]);
-        if (now.dual) watchOne(m_last.second(), now.second(), lastHold, pressed, m_stoodFor[1], m_lastTouched[1], m_lastRide[1], rides[1], above[1]);
+        watchOne(m_last, now, lastHold, pressed, m_stoodFor[0], m_boostFor[0], m_lastTouched[0], m_lastRide[0], rides[0], above[0]);
+        if (now.dual) watchOne(m_last.second(), now.second(), lastHold, pressed, m_stoodFor[1], m_boostFor[1], m_lastTouched[1], m_lastRide[1], rides[1], above[1]);
     } else {
         m_heldFor = 0;
         m_stoodFor[0] = m_stoodFor[1] = 2;
+        m_boostFor[0] = m_boostFor[1] = 0;
     }
     for (int i = 0; i < 2; i++) m_lastRide[i] = rides[i];
     for (int i = 0; i < 2; i++) m_lastTouched[i] = touching[i] ? throwKey(*touching[i]) : 0;
@@ -119,12 +136,10 @@ void Planner::watch(View const& now, bool lastHold, Thing const* const (&touchin
 }
 
 bool Planner::knowsOne(View const& v) const {
-    if (!plannable(v.mode)) return false;
     return movesOf(v.mode, v.mini, v.dx) != nullptr;
 }
 
 Planner::Moves const* Planner::movesOf(Mode mode, bool mini, float dx) const {
-    if (!plannable(mode)) return nullptr;
     int const wanted = key(mode, mini, dx);
     auto own = m_moves.find(wanted);
     if (own != m_moves.end() && knowsMoves(own->second, mode)) return &own->second;
@@ -138,6 +153,7 @@ Planner::Moves const* Planner::movesOf(Mode mode, bool mini, float dx) const {
         if (own != m_moves.end()) it->second.lag = own->second.lag;
         return &it->second;
     }
+    if (mode == Mode::Spider && own != m_moves.end()) return &own->second;
     Moves const* best = nullptr;
     int distance = 1 << 30;
     for (auto& [k, moves] : m_moves) {
@@ -145,11 +161,13 @@ Planner::Moves const* Planner::movesOf(Mode mode, bool mini, float dx) const {
         distance = std::abs(k - wanted);
         best = &moves;
     }
+    if (!best && mode == Mode::Spider) return &m_waves.try_emplace(wanted).first->second;
     return best;
 }
 
 bool Planner::knowsMoves(Moves const& m, Mode mode) {
     if (mode == Mode::Wave) return m.wave[0].count && m.wave[1].count;
+    if (mode == Mode::Spider) return true; // it can run without ever falling
     bool const falls = m.fall[0].count + m.fall[1].count >= 4;
     if (mode == Mode::Ship) return falls && m.lift[0].count + m.lift[1].count >= 4;
     return falls && m.jump.count >= 1;
@@ -212,8 +230,10 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
         if ((b.mode == Mode::Wave || b.mode == Mode::Ship) && m.lag.value > .5f) hold = before;
         float up = b.flip ? -1.f : 1.f;
         float dy = b.dy * up;
-        bool click = needsPress(b.mode) ? press && (b.ground || b.mode != Mode::Ball) : hold && b.ground;
-        if (b.mode == Mode::Cube) {
+        bool click = needsPress(b.mode) ? press && (b.ground || (b.mode != Mode::Ball && b.mode != Mode::Robot && b.mode != Mode::Spider)) : hold && b.ground;
+        // Still held when it lands: it is not clear what happens then, so let go in time.
+        if (b.mode == Mode::Robot && b.ground && hold && !press && before && !b.wait) return 1;
+        if (walks(b.mode)) {
             if (b.wait > 0) click = --b.wait == 0;
             else if (click) {
                 b.wait = static_cast<int>(std::lround(m.delay.value));
@@ -231,13 +251,20 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
             auto it = m.rides.find(b.ride);
             if (it != m.rides.end()) ride = &it->second;
         }
+        bool const boosting = b.boost > 0 && hold && !thrower && (!m.boostEnd || b.boost < m.boostEnd);
+        b.boost = boosting ? b.boost + 1 : 0;
+        bool const across = click && b.mode == Mode::Spider;
+        if (across) { dy = 0.f; click = false; }
         if (thrower) {
             dy = thrower->speed.value;
             if (thrower->flips) b.flip = !b.flip;
         }
         else if (b.mode == Mode::Wave) dy = m.wave[hold].value;
         else if (b.mode == Mode::Ship) dy += hold ? either(m.lift, dy > 0.f) : either(m.fall, dy > 0.f);
+        else if (across) {}
+        else if (boosting) dy += m.boost.value;
         else if (click) {
+            if (b.mode == Mode::Robot) b.boost = hold; // let go too soon and it stays a tiny hop
             // A jump from a slope is as high as a normal one plus the slope's own speed.
             if (b.ride && b.mode == Mode::Cube) dy = ride && ride->jump.count ? ride->jump.value * up : m.jump.value + std::max(dy, 0.f);
             else dy = b.mode == Mode::Swing ? dy + m.jump.value : m.jump.value;
@@ -249,13 +276,26 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
         int const wasOn = b.ride;
         b.dy = dy * up;
         b.y += b.dy;
+        if (across) {
+            // Straight to the nearest block on the other side.
+            float const half = b.mini ? 9.f : 15.f, here = view.x + view.dx * static_cast<float>(k + 1);
+            float to = up > 0.f ? b.ceil : b.floor;
+            for (int i : touching[k]) {
+                auto& t = things[i];
+                if (t.kind != Kind::Solid || t.minX > here + half || t.maxX < here - half) continue;
+                if (up > 0.f && t.minY >= b.y) to = std::min(to, t.minY);
+                if (up < 0.f && t.maxY <= b.y) to = std::max(to, t.maxY);
+            }
+            b.y = to - half * up;
+            b.flip = !b.flip;
+        }
         b.ground = false;
         b.ride = 0;
         up = b.flip ? -1.f : 1.f;
         bool const wave = b.mode == Mode::Wave;
         float const body = b.mini ? 9.f : 15.f, size = wave ? body / 3.f : body;
         auto land = [&](float y) { b.y = y; b.dy = 0.f; b.ground = true; };
-        if (b.mode == Mode::Cube) {
+        if (walks(b.mode)) {
             if (m_ground < 1e8f && b.y < m_ground - 15.f + body) land(m_ground - 15.f + body);
         } else {
             if (b.y < b.floor + body) land(b.floor + body);
@@ -302,8 +342,8 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
                 case Kind::Solid:
                     if (wave) return 1;
                     if (wasOn && high <= b.y + 2.f && up > 0.f) break; // sliding from a slope onto the next block
-                    if (oldY - size >= high - 9.f - std::abs(t.vy) && (up > 0.f || b.mode != Mode::Cube)) land(high + size);
-                    else if (oldY + size <= low + 9.f + std::abs(t.vy) && (up < 0.f || b.mode != Mode::Cube)) land(low - size);
+                    if (oldY - size >= high - 9.f - std::abs(t.vy) && (up > 0.f || !walks(b.mode))) land(high + size);
+                    else if (oldY + size <= low + 9.f + std::abs(t.vy) && (up < 0.f || !walks(b.mode))) land(low - size);
                     else return 1;
                     break;
                 case Kind::Orb:
@@ -354,6 +394,12 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
     for (int i = 0; i < 2; i++) {
         auto& v = views[i];
         first.body[i] = { v.y, v.dy, v.upsideDown, (std::abs(v.dy) < .001f && m_stoodFor[i] > 0) || m_lastRide[i], 0, -1, false, -1, m_lastRide[i], v.mode, v.mini, moves[i], v.floorY, v.ceilY };
+        if (v.mode == Mode::Robot && lastHold) {
+            // In the middle of a jump, or the click is still on its way.
+            first.body[i].boost = m_boostFor[i];
+            int const delay = static_cast<int>(std::lround(moves[i]->delay.value));
+            if (first.body[i].ground && heldFor <= delay) first.body[i].wait = delay - heldFor + 1;
+        }
         // Already inside a portal or on a pad: that one is used up.
         for (int k = 0; k < static_cast<int>(things.size()); k++) {
             if (things[k].kind == Kind::Portal && things[k].hits(v.x, v.y, 15.f, 15.f)) first.body[i].passed = k;
@@ -385,6 +431,7 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
                 if (early && !keeps) continue;
                 // Clicking in the middle of a jump does nothing, so do not think about it.
                 bool useful = !h || flying || early;
+                for (int b = 0; b < bodies && !useful; b++) useful = s.body[b].boost > 0 || (s.body[b].mode == Mode::Robot && s.body[b].wait);
                 for (int b = 0; b < bodies && !useful; b++) useful = s.body[b].ground && !s.body[b].wait;
                 if (!useful && press) for (int t : touching[k]) useful |= things[t].kind == Kind::Orb;
                 if (!useful) continue;
@@ -415,12 +462,13 @@ int Planner::plan(View const& view, bool lastHold, int heldFor, std::vector<Thin
                 uint64_t code = (s.done ? 1 : 0) + static_cast<unsigned>(std::min(s.missed, 3)) * 2u;
                 for (int b = 0; b < bodies; b++) {
                     auto& at = s.body[b];
-                    code = code * 1000003u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.y / (style.fine ? .75f : flying ? 3.f : .5f))) + 4096);
-                    code = code * 4099u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.dy / (style.fine ? .03f : flying ? .12f : .02f))) + 1024);
+                    code = code * 1000003u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.y / (style.fine ? .75f : flying ? 3.f : at.mode == Mode::Robot ? 1.5f : .5f))) + 4096);
+                    code = code * 4099u + static_cast<uint64_t>(static_cast<int64_t>(std::floor(at.dy / (style.fine ? .03f : flying ? .12f : at.mode == Mode::Robot ? .06f : .02f))) + 1024);
                     code = code * 16u + at.flip * 8u + at.ground * 4u + static_cast<unsigned>(at.wait & 3);
                     code = code * 2u + at.thrown;
                     code = code * 16u + static_cast<unsigned>(at.mode) * 2u + at.mini;
                     code = code * 2u + (at.ride != 0);
+                    if (at.mode == Mode::Robot) code = code * 257u + static_cast<unsigned>(std::min((at.boost + 2) / 3, 250));
                 }
                 code = code * 2u + (h && (!(view.mode == Mode::Ship || view.mode == Mode::Wave) || moves[0]->lag.value > .5f));
                 if (style.gap > 1) code = code * 8u + static_cast<unsigned>(std::min(s.since, style.gap) * 3 / style.gap) * 2u + s.held;
@@ -506,10 +554,10 @@ std::string Planner::describe(View const& v) const {
     auto& m = it->second;
     char text[400];
     std::snprintf(text, sizeof(text),
-        "fall %.4f/%.4f (%d/%d) lift %.4f/%.4f (%d/%d) jump %.3f (%d) delay %.2f wave %.3f/%.3f (%d/%d) lag %.2f (%d) limits %.2f..%.2f ground %.1f throws %d slopes %d turn %.2f",
+        "fall %.4f/%.4f (%d/%d) lift %.4f/%.4f (%d/%d) jump %.3f (%d) delay %.2f wave %.3f/%.3f (%d/%d) lag %.2f (%d) limits %.2f..%.2f ground %.1f throws %d slopes %d turn %.2f boost %.4f for %d",
         m.fall[0].value, m.fall[1].value, m.fall[0].count, m.fall[1].count, m.lift[0].value, m.lift[1].value, m.lift[0].count, m.lift[1].count,
         m.jump.value, m.jump.count, m.delay.value, m.wave[0].value, m.wave[1].value, m.wave[0].count, m.wave[1].count,
-        m.lag.value, m.lag.count, m.fastestDown, m.fastestUp, m_ground, static_cast<int>(m.throws.size()), static_cast<int>(m.rides.size()), m.turn.value);
+        m.lag.value, m.lag.count, m.fastestDown, m.fastestUp, m_ground, static_cast<int>(m.throws.size()), static_cast<int>(m.rides.size()), m.turn.value, m.boost.value, m.boostEnd);
     return text;
 }
 
