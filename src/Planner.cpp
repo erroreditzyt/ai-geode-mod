@@ -58,7 +58,7 @@ void Planner::watchOne(View const& a, View const& b, bool held, bool pressed, in
         }
         return;
     }
-    if (walks(a.mode) && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.y);
+    if (walks(a.mode) && std::abs(before) < .001f && std::abs(now) < .001f && !a.upsideDown) m_ground = std::min(m_ground, b.mini ? b.y + 6.f : b.y); // as if it was big
 
     bool const flipped = a.upsideDown != b.upsideDown;
     // Thrown by an orb (only with a click, and not from the ground) or by a pad.

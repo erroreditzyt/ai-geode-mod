@@ -1,3 +1,6 @@
+# 1.16.1
+- Fixed mini cube: it thought the ground was lower than it is, so it planned jumps wrong after being mini
+
 # 1.16.0
 - Thinks ahead as robot and spider now, instead of guessing: it learns how long a robot jump can be held, and knows that a spider jumps to the nearest block on the other side
 - Much fewer tries in robot parts
